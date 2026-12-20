@@ -260,6 +260,7 @@ struct WidgetGallery: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .frame(minWidth: 1000, minHeight: 700)
+        .background(.background)   // solid, so the window behind doesn't show through the previews
     }
 
     private func noURLMessage(_ what: String) -> String {
