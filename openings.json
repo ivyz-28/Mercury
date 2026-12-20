@@ -1,0 +1,5 @@
+[
+  {"firm": "Example Bank", "role": "Spring Insight Week", "type": "Spring week", "closes": "2027-01-10", "url": "https://example.com/apply"},
+  {"firm": "Example Trading", "role": "Summer Software Internship", "type": "Internship", "closes": "2027-01-31", "url": "https://example.com/apply"},
+  {"firm": "Example Tech", "role": "First-year Explore Programme", "type": "Spring week", "closes": null, "url": "https://example.com/apply"}
+]

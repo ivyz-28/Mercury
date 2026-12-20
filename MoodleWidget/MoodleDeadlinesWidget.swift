@@ -1,0 +1,81 @@
+// MoodleDeadlinesWidget.swift
+// Widget that lists upcoming deadlines from a Moodle calendar export URL.
+// Needs iOS 17+ / macOS 14+ (AppIntentConfiguration).
+
+import WidgetKit
+import SwiftUI
+import AppIntents
+
+// MARK: - Settings (the user edits these via "Edit Widget")
+
+struct MoodleConfigIntent: WidgetConfigurationIntent {
+    static let title: LocalizedStringResource = "Moodle deadlines"
+    static let description = IntentDescription("Paste your Moodle calendar export URL.")
+
+    @Parameter(title: "Calendar URL")
+    var calendarURL: String?
+
+    @Parameter(title: "Deadlines only", default: true)
+    var deadlinesOnly: Bool
+}
+
+// MARK: - Timeline
+
+struct Provider: AppIntentTimelineProvider {
+    func placeholder(in context: Context) -> DeadlinesEntry {
+        DeadlinesEntry(date: Date.now, events: Deadline.samples, message: nil)
+    }
+
+    func snapshot(for configuration: MoodleConfigIntent, in context: Context) async -> DeadlinesEntry {
+        if context.isPreview { return placeholder(in: context) }
+        let r = await loadDeadlines(urlString: configuration.calendarURL, deadlinesOnly: configuration.deadlinesOnly)
+        return DeadlinesEntry(date: Date.now, events: r.events, message: r.message)
+    }
+
+    func timeline(for configuration: MoodleConfigIntent, in context: Context) async -> Timeline<DeadlinesEntry> {
+        let r = await loadDeadlines(urlString: configuration.calendarURL, deadlinesOnly: configuration.deadlinesOnly)
+        // One entry now, plus one at each upcoming deadline, so passed items drop off without a refetch.
+        let dates = [Date.now] + r.events.prefix(8).map(\.date)
+        let entries = dates.map { DeadlinesEntry(date: $0, events: r.events, message: r.message) }
+        let retry: TimeInterval = r.message == nil ? 30 * 60 : 10 * 60
+        return Timeline(entries: entries, policy: .after(Date.now.addingTimeInterval(retry)))
+    }
+}
+
+// MARK: - Widget + bundle
+
+struct MoodleDeadlinesWidget: Widget {
+    var body: some WidgetConfiguration {
+        AppIntentConfiguration(kind: "MoodleDeadlines", intent: MoodleConfigIntent.self, provider: Provider()) { entry in
+            DeadlinesView(entry: entry)
+                .containerBackground(.fill.tertiary, for: .widget)
+        }
+        .configurationDisplayName("Moodle deadlines")
+        .description("Your next due dates from the Moodle calendar.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    }
+}
+
+@main
+struct MoodleWidgetBundle: WidgetBundle {
+    var body: some Widget {
+        MoodleDeadlinesWidget()
+        InternshipsWidget()
+    }
+}
+
+// MARK: - Sample data for previews
+
+extension Deadline {
+    static let samples = [
+        Deadline(id: "1", title: "Example assignment is due", course: "Example course A", date: Date.now.addingTimeInterval(5 * 3600)),
+        Deadline(id: "2", title: "Example quiz closes", course: "Example course B", date: Date.now.addingTimeInterval(50 * 3600)),
+        Deadline(id: "3", title: "Example report is due", course: "Example course C", date: Date.now.addingTimeInterval(6 * 86400)),
+    ]
+}
+
+#Preview(as: .systemMedium) {
+    MoodleDeadlinesWidget()
+} timeline: {
+    DeadlinesEntry(date: Date.now, events: Deadline.samples, message: nil)
+}

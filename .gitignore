@@ -1,0 +1,19 @@
+# Xcode: per-user window state and build output
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+
+# macOS
+.DS_Store
+
+# Leftovers that aren't part of the app
+_old/
+MoodleDeadlines.xcodeproj/sed*
+
+# Never commit secrets (none exist in this project today)
+.env
+.env.*
+*.p12
+*.mobileprovision
+*.pem
