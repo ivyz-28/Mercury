@@ -1,4 +1,6 @@
-# Mercury
+<p align="center"><img src="docs/icon.png" alt="Mercury app icon: a white winged boot on blue" width="128"></p>
+
+<h1 align="center">Mercury</h1>
 
 **Your Cambridge Moodle deadlines and open internships on one calendar, with desktop widgets.**
 
