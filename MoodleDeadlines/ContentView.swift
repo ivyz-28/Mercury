@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One row in the app: a Moodle deadline or an internship / spring week, coloured by kind.
+/// One row in the app: a Moodle or Canvas deadline or an internship / spring week, coloured by kind.
 struct Item: Identifiable {
     let id: String
     let kind: ItemKind
@@ -13,7 +13,7 @@ struct Item: Identifiable {
     var prepLinks: [OALinks.PrepLink] = []  // company's interview-prep pages, in priority order
     var opening: Opening?    // set for roles from the feed (they can be starred, hidden, applied)
     var appliedID: String?   // set for Applied-tab rows (the role may have left the feed)
-    var deadline: Deadline?  // set for Moodle rows (link + submitted tick)
+    var deadline: Deadline?  // set for coursework rows (link + submitted tick)
 }
 
 /// Which list the app shows.
@@ -34,7 +34,7 @@ enum Tab: String, CaseIterable, Identifiable {
 private let smallFont = Font.system(size: 11, weight: .medium)
 
 struct ContentView: View {
-    @AppStorage("moodleURL") private var moodleURL = ""
+    @AppStorage("moodleURL") private var moodleURL = ""   // all course calendar links, one per line (key kept from v1)
     @AppStorage("feedURL") private var feedURL = ""
 
     @State private var store = RoleStore()
@@ -64,7 +64,7 @@ struct ContentView: View {
                     // Narrow: one scrolling list with the calendar on top, so the list is always reachable.
                     list(top: VStack(alignment: .leading, spacing: 12) {
                         calendar(cellHeight: 40, large: false)
-                        Legend(filter: $filter)
+                        Legend(filter: $filter, kinds: legendKinds, names: legendNames)
                         tabPicker
                     }.padding(.bottom, 8))
                 }
@@ -73,7 +73,7 @@ struct ContentView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width = $0 }
             .navigationTitle("Mercury")
             .toolbar {
-                ToolbarItem { FilterMenu(filter: $filter) }
+                ToolbarItem { FilterMenu(filter: $filter, kinds: legendKinds, names: legendNames) }
                 ToolbarItem {
                     Button { Task { await reload() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                         .disabled(loading)
@@ -93,10 +93,12 @@ struct ContentView: View {
             .sheet(isPresented: $showSettings) { SettingsView(moodleURL: $moodleURL, feedURL: $feedURL) }
             #if DEBUG
             .sheet(isPresented: $showGallery) { WidgetGallery() }
-            .task(id: "\(moodleURL)\n\(feedURL)\n\(useTestData)") { await reload() }
+            .task(id: "\(moodleURL)\n\(feedURL)\n\(useTestData)") { await reloadSoon() }
             #else
-            .task(id: "\(moodleURL)\n\(feedURL)") { await reload() }
+            .task(id: "\(moodleURL)\n\(feedURL)") { await reloadSoon() }
             #endif
+            // A filter on a type the colour key no longer shows would leave an empty list with nothing to click.
+            .onChange(of: legendKinds) { _, kinds in if let f = filter, !kinds.contains(f) { filter = nil } }
         }
         .environment(store)
         #if os(macOS)
@@ -138,7 +140,7 @@ struct ContentView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: roomy ? 22 : 14) {
                     calendar(cellHeight: max(40, column / 7 * 0.82), large: column > 420)
-                    Legend(filter: $filter)
+                    Legend(filter: $filter, kinds: legendKinds, names: legendNames)
                     SummaryCards(items: openItems, store: store, large: roomy)
                 }
             }
@@ -163,14 +165,15 @@ struct ContentView: View {
     }
 
     private func list<Top: View>(top: Top) -> some View {
-        ItemList(items: visible, tab: tab, selectedDay: $selectedDay, problems: problems, filter: filter, top: top)
+        ItemList(items: visible, tab: tab, selectedDay: $selectedDay, problems: problems, filter: filter,
+                 filterName: filter.map { legendNames[$0] ?? $0.rawValue }, top: top)
     }
 
     // MARK: Items per tab
 
     private var allItems: [Item] {
         deadlines.map {
-            Item(id: "m-\($0.id)", kind: .moodle, title: $0.displayTitle, detail: $0.course, date: $0.date,
+            Item(id: "m-\($0.id)", kind: $0.site.kind, title: $0.displayTitle, detail: $0.course, date: $0.date,
                  dateOnly: $0.allDay, note: nil, deadline: $0)
         } + openings.map(item)
     }
@@ -182,7 +185,7 @@ struct ContentView: View {
              location: o.location, prepLinks: OALinks.links(firm: o.firm, kind: o.kind, companies: oaCompanies), opening: o)
     }
 
-    /// Open tab: Moodle deadlines plus roles you haven't hidden or applied for.
+    /// Open tab: coursework plus roles you haven't hidden or applied for.
     private var openItems: [Item] {
         allItems.filter { i in i.opening.map { !store.hidden.contains($0.id) && store.applied[$0.id] == nil } ?? true }
     }
@@ -210,11 +213,33 @@ struct ContentView: View {
         }
     }
 
-    private func count(_ t: Tab) -> Int { items(for: t).filter { filter == nil || $0.kind == filter }.count }
+    private func count(_ t: Tab) -> Int { items(for: t).filter { matches($0.kind) }.count }
 
-    private var visible: [Item] { items(for: tab).filter { filter == nil || $0.kind == filter } }
+    /// The "Coursework" slot (shown before any calendar loads) covers Moodle and Canvas alike.
+    private func matches(_ kind: ItemKind) -> Bool {
+        guard let filter else { return true }
+        return filter == .moodle && legendNames[.moodle] != nil ? kind.isCoursework : kind == filter
+    }
+
+    /// Coursework shows in the colour key as "Coursework" until a calendar has loaded, then as Moodle and/or Canvas,
+    /// whichever your links come from.
+    private var legendKinds: [ItemKind] {
+        let sites = Set(deadlines.map(\.site.kind))
+        return ItemKind.allCases.filter { !$0.isCoursework || (sites.isEmpty ? $0 == .moodle : sites.contains($0)) }
+    }
+    private var legendNames: [ItemKind: String] { deadlines.isEmpty ? [.moodle: "Coursework"] : [:] }
+
+    private var visible: [Item] { items(for: tab).filter { matches($0.kind) } }
 
     // MARK: Loading
+
+    /// While Settings is open, wait for typing to pause before reloading, so half-typed links don't flash errors.
+    private func reloadSoon() async {
+        if showSettings {
+            guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }   // cancelled: another key was pressed
+        }
+        await reload()
+    }
 
     private func reload() async {
         loading = true
@@ -223,7 +248,7 @@ struct ContentView: View {
         oaCompanies = OALinks.cached
         let d: (events: [Deadline], message: String?)
         let o: (openings: [Opening], message: String?)
-        var moodleMissing = moodleURL.isEmpty, feedMissing = feedURL.isEmpty
+        var moodleMissing = calendarLinks(moodleURL).isEmpty, feedMissing = feedURL.isEmpty
         #if DEBUG
         if useTestData {
             (d, o) = (TestFixtures.appDeadlines, TestFixtures.appOpenings)
@@ -242,7 +267,7 @@ struct ContentView: View {
         deadlines = d.events
         openings = o.openings
         problems = [
-            moodleMissing ? "Add your Moodle calendar URL in Settings." : d.message.map { "Moodle: \($0)" },
+            moodleMissing ? "Add your Moodle or Canvas calendar link in Settings." : d.message,
             feedMissing ? "Add your openings feed URL in Settings." : o.message.map { "Openings: \($0)" },
         ].compactMap { $0 }
     }
@@ -374,16 +399,18 @@ struct MonthYearPicker: View {
 /// Colour key that doubles as a filter: click a type to show only it, click it again to show everything.
 struct Legend: View {
     @Binding var filter: ItemKind?
+    var kinds = ItemKind.allCases
+    var names: [ItemKind: String] = [:]   // label overrides, e.g. Moodle's slot shown as "Coursework"
 
     var body: some View {
         // Wraps to as many columns as fit, so a narrow window gets short rows, not one tall column.
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), alignment: .leading)], alignment: .leading, spacing: 4) {
-            ForEach(ItemKind.allCases) { k in
+            ForEach(kinds) { k in
                 let on = filter == k
                 Button {
                     withAnimation(.smooth) { filter = on ? nil : k }
                 } label: {
-                    Label { Text(k.rawValue) } icon: { Circle().fill(k.color).frame(width: 8, height: 8) }
+                    Label { Text(names[k] ?? k.rawValue) } icon: { Circle().fill(color(k)).frame(width: 8, height: 8) }
                         .fontWeight(on ? .semibold : .regular)
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background { if on { pill(k) } }
@@ -392,18 +419,21 @@ struct Legend: View {
                         .opacity(filter == nil || on ? 1 : 0.45)
                 }
                 .buttonStyle(.plain)
-                .help(on ? "Show everything" : "Show only \(k.rawValue)")
+                .help(on ? "Show everything" : "Show only \(names[k] ?? k.rawValue)")
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
         .font(smallFont)
     }
 
+    /// The renamed "Coursework" slot is indigo (like the Coursework card), not Moodle red.
+    private func color(_ k: ItemKind) -> Color { names[k] == nil ? k.color : .indigo }
+
     @ViewBuilder private func pill(_ k: ItemKind) -> some View {
         if #available(macOS 26, iOS 26, *) {
-            Capsule().fill(.clear).glassEffect(.regular.tint(k.color.opacity(0.35)).interactive(), in: .capsule)
+            Capsule().fill(.clear).glassEffect(.regular.tint(color(k).opacity(0.35)).interactive(), in: .capsule)
         } else {
-            Capsule().fill(k.color.opacity(0.2))
+            Capsule().fill(color(k).opacity(0.2))
         }
     }
 }
@@ -417,11 +447,11 @@ struct SummaryCards: View {
     var body: some View {
         let week = Date.now.addingTimeInterval(7 * 86400)
         let dueSoon = items.filter { i in
-            i.kind == .moodle && (i.date ?? .distantFuture) < week && !(i.deadline.map { store.submitted.contains($0.id) } ?? false)
+            i.kind.isCoursework && (i.date ?? .distantFuture) < week && !(i.deadline.map { store.submitted.contains($0.id) } ?? false)
         }.count
-        let closingSoon = items.filter { $0.kind != .moodle && ($0.date ?? .distantFuture) < week }.count
+        let closingSoon = items.filter { !$0.kind.isCoursework && ($0.date ?? .distantFuture) < week }.count
         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-            card("\(dueSoon)", "Moodle due this week", .red)
+            card("\(dueSoon)", "Coursework due this week", .indigo)
             card("\(closingSoon)", "Roles closing this week", .orange)
             card("\(store.starred.count)", "Starred", .yellow)
             card("\(store.applied.count)", "Applied", .green)
@@ -447,6 +477,7 @@ struct ItemList<Top: View>: View {
     @Binding var selectedDay: Date?
     let problems: [String]
     let filter: ItemKind?
+    var filterName: String? = nil   // the filter's label as the colour key shows it ("Coursework", "Moodle", …)
     let top: Top
 
     @Environment(RoleStore.self) private var store
@@ -490,9 +521,9 @@ struct ItemList<Top: View>: View {
                                 .foregroundStyle(.red)
                         }
                     }
-                    section("Moodle deadlines", rest.filter { $0.kind == .moodle })
+                    section("Coursework", rest.filter { $0.kind.isCoursework })
                     section("Spring weeks", rest.filter { $0.kind == .spring })
-                    section("Internships", rest.filter { $0.kind != .moodle && $0.kind != .spring })
+                    section("Internships", rest.filter { !$0.kind.isCoursework && $0.kind != .spring })
                 case .applied:
                     Section("Completed applications (\(items.count))") { ForEach(items) { ItemRow(item: $0, tab: tab) } }
                 case .hidden:
@@ -503,7 +534,7 @@ struct ItemList<Top: View>: View {
     }
 
     private var emptyText: String {
-        if let filter { return "Nothing in \(filter.rawValue) here." }
+        if let filter { return "Nothing in \(filterName ?? filter.rawValue) here." }
         switch tab {
         case .open: return "Nothing to show yet."
         case .starred: return "No starred roles. Click ☆ on a role to star it."
@@ -578,7 +609,7 @@ struct ItemRow: View {
                 }
                 if let detail = item.detail {
                     Text(detail).font(.subheadline)
-                        .foregroundStyle(item.kind == .moodle ? AnyShapeStyle(.indigo) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(item.kind.isCoursework ? AnyShapeStyle(.indigo) : AnyShapeStyle(.secondary))
                 }
                 HStack(spacing: 8) {
                     HStack(spacing: 4) {
@@ -602,12 +633,13 @@ struct ItemRow: View {
                     } else if let note = item.note {
                         Text(note).font(smallFont).foregroundStyle(.secondary)
                     }
-                    if let url = item.deadline?.moodleURL {
-                        Link(destination: url) { Label("Open in Moodle", systemImage: "arrow.up.forward.square") }
+                    if let d = item.deadline, let url = d.pageURL {
+                        Link(destination: url) { Label("Open in \(d.site.rawValue)", systemImage: "arrow.up.forward.square") }
                             .glassButton()
                             .controlSize(.small)
                             .font(smallFont)
-                            .help("Moodle's calendar for that day; click \"Go to activity\" to reach the submission page")
+                            .help(d.link == nil ? "Moodle's calendar for that day; click \"Go to activity\" to reach the submission page"
+                                                : "Open this in \(d.site.rawValue)")
                     }
                 }
             }
@@ -651,7 +683,7 @@ struct ItemRow: View {
 
     private var submitted: Bool { item.deadline.map { store.submitted.contains($0.id) } ?? false }
 
-    /// Star / applied / hide buttons for roles; a submitted tick for Moodle deadlines.
+    /// Star / applied / hide buttons for roles; a submitted tick for coursework.
     @ViewBuilder private var actions: some View {
         if let d = item.deadline {
             Button { withAnimation(.bouncy) { store.toggleSubmitted(d.id) } } label: {
@@ -704,7 +736,7 @@ struct ItemRow: View {
     @ViewBuilder private var contextActions: some View {
         if let d = item.deadline {
             Button(submitted ? "Mark as not submitted" : "Mark as submitted") { store.toggleSubmitted(d.id) }
-            if let url = d.moodleURL { Link("Open in Moodle", destination: url) }
+            if let url = d.pageURL { Link("Open in \(d.site.rawValue)", destination: url) }
         } else if let o = item.opening {
             Button(store.starred.contains(o.id) ? "Unstar" : "Star") { store.toggleStar(o.id) }
             Button(store.applied[o.id] != nil ? "Mark as not applied" : "Mark as applied") { store.toggleApplied(o) }
@@ -719,21 +751,23 @@ struct ItemRow: View {
 
 struct FilterMenu: View {
     @Binding var filter: ItemKind?
+    var kinds = ItemKind.allCases
+    var names: [ItemKind: String] = [:]   // same labels as the colour key
 
     var body: some View {
         Menu {
             // A Picker inside a Menu shows a checkmark next to the active choice.
             Picker("Show", selection: $filter) {
                 Text("Everything").tag(ItemKind?.none)
-                ForEach(ItemKind.allCases) { k in Text(k.rawValue).tag(Optional(k)) }
+                ForEach(kinds) { k in Text(names[k] ?? k.rawValue).tag(Optional(k)) }
             }
             .pickerStyle(.inline)
         } label: {
-            Label(filter?.rawValue ?? "Everything",
+            Label(filter.map { names[$0] ?? $0.rawValue } ?? "Everything",
                   systemImage: filter == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-                .foregroundStyle(filter?.color ?? .secondary)
+                .foregroundStyle(filter.map { names[$0] == nil ? $0.color : .indigo } ?? .secondary)
         }
-        .help(filter.map { "Showing only \($0.rawValue)" } ?? "Show everything")
+        .help(filter.map { "Showing only \(names[$0] ?? $0.rawValue)" } ?? "Show everything")
     }
 }
 
@@ -753,8 +787,13 @@ struct SettingsView: View {
                                 selection: $appearance)
                 } header: { Text("Appearance") }
                 Section {
-                    TextField("https://…/calendar/export_execute.php?…", text: $moodleURL)
-                } header: { Text("Moodle calendar URL") } footer: { Text("Moodle → Calendar → Export calendar → Get calendar URL. Keep it private.") }
+                    TextField("https://…/calendar/export_execute.php?…", text: $moodleURL, axis: .vertical)
+                        .lineLimit(2...6)
+                } header: { Text("Course calendar links") } footer: {
+                    Text("One link per line (or separated by spaces), from Moodle, Canvas or both. Keep them private.\n"
+                         + "Moodle: Calendar → Export calendar → Get calendar URL.\n"
+                         + "Canvas: Calendar → Calendar Feed → copy the link.")
+                }
                 Section {
                     TextField("https://gist.githubusercontent.com/…/raw/openings.json", text: $feedURL)
                 } header: { Text("Openings feed URL") } footer: { Text("The raw URL of your openings.json gist. Add spring weeks to it with \"type\": \"Spring week\".") }

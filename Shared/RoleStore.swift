@@ -11,7 +11,7 @@ enum SharedStore {
         #if os(macOS)
         if let task = SecTaskCreateFromSelf(nil),
            let groups = SecTaskCopyValueForEntitlement(task, "com.apple.security.application-groups" as CFString, nil) as? [String],
-           let group = groups.first(where: { $0.hasSuffix(".moodledeadlines") }) {
+           let group = groups.first(where: { $0.hasSuffix(".moodledeadlines") }) ?? groups.first {
             return group
         }
         #endif
@@ -44,7 +44,7 @@ final class RoleStore {
     private(set) var starred: Set<String>
     private(set) var hidden: Set<String>
     private(set) var applied: [String: AppliedRole]
-    private(set) var submitted: Set<String>   // Moodle Deadline.id values you ticked as submitted
+    private(set) var submitted: Set<String>   // Deadline.id values (Moodle or Canvas) you ticked as submitted
 
     private let defaults: UserDefaults
 

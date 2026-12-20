@@ -172,6 +172,27 @@ enum TestFixtures {
         ("M13 Fifty deadlines (paging)", ics((0..<50).map { ("Task \($0) is due", "Course \($0 % 5)", Double(5 + $0 * 12)) })),
     ]
 
+    /// (name, calendar text) for Canvas links, read the way a Canvas link is (/feeds/calendars/…).
+    static let canvas: [(String, String)] = [
+        ("C1 Canvas assignments: course from [brackets], rows open the assignment; office hours hidden", "BEGIN:VCALENDAR\r\n"
+            + "BEGIN:VEVENT\r\nUID:event-assignment-4511\r\nSUMMARY:Essay 1 [ENGL 101]\r\nDTSTART:\(stamp(30))\r\n"
+            + "URL;VALUE=URI:https://canvas.example.edu/courses/12/assignments/4511\r\nEND:VEVENT\r\n"
+            + "BEGIN:VEVENT\r\nUID:event-calendar-event-88\r\nSUMMARY:Office hours [ENGL 101]\r\nDTSTART:\(stamp(35))\r\nEND:VEVENT\r\n"
+            + "BEGIN:VEVENT\r\nUID:event-assignment-override-77\r\nSUMMARY:Quiz 2 (extended) [MATH 200]\r\nDTSTART:\(stamp(80))\r\n"
+            + "URL;VALUE=URI:https://canvas.example.edu/courses/34/assignments/77\r\nEND:VEVENT\r\n"
+            + "END:VCALENDAR\r\n"),
+        ("C2 Canvas oddities: no brackets, no link, bad link, all-day", "BEGIN:VCALENDAR\r\n"
+            + "BEGIN:VEVENT\r\nUID:event-assignment-1\r\nSUMMARY:Reading response\r\nDTSTART:\(stamp(50))\r\nEND:VEVENT\r\n"
+            + "BEGIN:VEVENT\r\nUID:event-assignment-2\r\nSUMMARY:Lab [CHEM 110]\r\nDTSTART:\(stamp(60))\r\nURL:javascript:alert(1)\r\nEND:VEVENT\r\n"
+            + "BEGIN:VEVENT\r\nUID:event-assignment-3\r\nSUMMARY:Project proposal [CS 50]\r\nDTSTART;VALUE=DATE:\(dateOnly(4))\r\nEND:VEVENT\r\n"
+            + "END:VCALENDAR\r\n"),
+        ("C3 Odd brackets stay as typed: empty [], title that is only [X], nested", "BEGIN:VCALENDAR\r\n"
+            + "BEGIN:VEVENT\r\nUID:event-assignment-21\r\nSUMMARY:Draft []\r\nDTSTART:\(stamp(40))\r\nEND:VEVENT\r\n"
+            + "BEGIN:VEVENT\r\nUID:event-assignment-22\r\nSUMMARY:[ENGL 101]\r\nDTSTART:\(stamp(44))\r\nEND:VEVENT\r\n"
+            + "BEGIN:VEVENT\r\nUID:event-assignment-23\r\nSUMMARY:Essay [ENGL [101]]\r\nDTSTART:\(stamp(48))\r\nEND:VEVENT\r\n"
+            + "END:VCALENDAR\r\n"),
+    ]
+
     /// Fixed company lists (OA repo, interview repo) so prep links don't depend on GitHub.
     /// Real folder names: Optiver is in both, AQR only in the OA repo, Revolut only in the interview repo.
     static let prepCompanies: [[String]] = [
@@ -186,7 +207,8 @@ enum TestFixtures {
     // Mixed data for the app's "Use test data" mode.
     static var appDeadlines: (events: [Deadline], message: String?) {
         let events = ["M3", "M4", "M8", "M14"].flatMap { parseDeadlines(text(moodle, $0), deadlinesOnly: true, now: .now).events }
-        return (events, nil)
+            + parseDeadlines(text(canvas, "C1"), deadlinesOnly: true, now: .now, site: .canvas).events
+        return (events.sorted { $0.date < $1.date }, nil)
     }
     static var appOpenings: (openings: [Opening], message: String?) {
         let roles = ["O5", "O7", "O18"].flatMap { parseOpenings(text(openings, $0), keyword: nil, now: .now).openings }
@@ -233,7 +255,7 @@ struct WidgetGallery: View {
                                      familyOverride: $0, filterOverride: .some(.quant), prepCompaniesOverride: TestFixtures.prepCompanies)
                     }
                     caseRow("No feed URL set") {
-                        OpeningsView(entry: OpeningsEntry(date: .now, openings: [], message: noURLMessage("openings feed")),
+                        OpeningsView(entry: OpeningsEntry(date: .now, openings: [], message: noURLMessage("openings feed URL")),
                                      familyOverride: $0)
                     }
 
@@ -250,8 +272,14 @@ struct WidgetGallery: View {
                     caseRow("M4 with Deadlines only OFF (lecture shows)") {
                         DeadlinesView(entry: DeadlinesEntry(date: .now, events: all.events, message: nil), familyOverride: $0)
                     }
-                    caseRow("No calendar URL set") {
-                        DeadlinesView(entry: DeadlinesEntry(date: .now, events: [], message: noURLMessage("Moodle calendar")), familyOverride: $0)
+                    caseRow("No calendar link set") {
+                        DeadlinesView(entry: DeadlinesEntry(date: .now, events: [], message: noURLMessage("Moodle or Canvas calendar link")), familyOverride: $0)
+                    }
+
+                    header("Canvas deadlines")
+                    ForEach(TestFixtures.canvas, id: \.0) { name, text in
+                        let r = parseDeadlines(Data(text.utf8), deadlinesOnly: true, now: .now, site: .canvas)
+                        caseRow(name) { DeadlinesView(entry: DeadlinesEntry(date: .now, events: r.events, message: r.message), familyOverride: $0) }
                     }
                 }
                 .padding()
@@ -266,9 +294,9 @@ struct WidgetGallery: View {
     private func noURLMessage(_ what: String) -> String {
         // Same wording the loaders use when no URL is set.
         #if os(macOS)
-        "Right-click the widget, choose Edit Widget, and paste your \(what) URL."
+        "Right-click the widget, choose Edit Widget, and paste your \(what)."
         #else
-        "Long-press the widget, choose Edit Widget, and paste your \(what) URL."
+        "Long-press the widget, choose Edit Widget, and paste your \(what)."
         #endif
     }
 

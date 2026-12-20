@@ -201,7 +201,7 @@ private func headerButtonSize(_ family: WidgetFamily) -> CGFloat {
     family == .systemLarge ? 26 : 22
 }
 
-// MARK: - Moodle deadlines widget
+// MARK: - Deadlines widget (Moodle and Canvas)
 
 struct DeadlinesEntry: TimelineEntry {
     let date: Date
@@ -235,22 +235,24 @@ struct DeadlinesView: View {
             HStack(spacing: 6) {
                 Label("Due", systemImage: "graduationcap.fill")
                     .font(WidgetStyle.header)
-                    .foregroundStyle(ItemKind.moodle.color)
+                    .foregroundStyle(.red)
                 Spacer(minLength: 4)
-                if entry.message == nil, upcoming.count > limit {
+                if upcoming.count > limit {
                     ScrollButtons(kind: "MoodleDeadlines", offset: offset, count: upcoming.count, limit: limit,
                                   size: headerButtonSize(family))
                 }
             }
             .padding(.bottom, 2)
+            // One bad link shouldn't hide the deadlines the other links did load: show its message above them.
             if let message = entry.message {
-                Text(message).font(WidgetStyle.message).foregroundStyle(.secondary)
+                Text(message).font(WidgetStyle.message).foregroundStyle(.secondary).lineLimit(upcoming.isEmpty ? nil : 2)
             } else if upcoming.isEmpty {
                 Text("Nothing due").font(WidgetStyle.rowTitle).foregroundStyle(.secondary)
-            } else {
-                ForEach(upcoming.dropFirst(offset).prefix(limit)) { d in
-                    // Medium/Large: tapping opens that day in Moodle (small widgets open the app).
-                    if !small, let url = d.moodleURL {
+            }
+            if !upcoming.isEmpty {
+                ForEach(upcoming.dropFirst(offset).prefix(entry.message == nil ? limit : max(1, limit - 1))) { d in
+                    // Medium/Large: tapping opens it in Moodle or Canvas (small widgets open the app).
+                    if !small, let url = d.pageURL {
                         Link(destination: url) { row(d, threeLine: threeLine) }.buttonStyle(.plain)
                     } else {
                         row(d, threeLine: threeLine)
@@ -262,10 +264,10 @@ struct DeadlinesView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    // Colour key: red bar = Moodle, indigo = course, date colour = how soon it is due.
+    // Colour key: bar = Moodle (red) or Canvas (brown), indigo = course, date colour = how soon it is due.
     private func row(_ d: Deadline, threeLine: Bool) -> some View {
         HStack(alignment: .top, spacing: 7) {
-            RoundedRectangle(cornerRadius: 1.5).fill(ItemKind.moodle.color).frame(width: 3)
+            RoundedRectangle(cornerRadius: 1.5).fill(d.site.kind.color).frame(width: 3)
             VStack(alignment: .leading, spacing: 2) {
                 Text(d.displayTitle).font(WidgetStyle.rowTitle).lineLimit(1)
                 HStack(spacing: 4) {

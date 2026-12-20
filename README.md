@@ -2,9 +2,9 @@
 
 <h1 align="center">Mercury</h1>
 
-**Your Cambridge Moodle deadlines and open internships on one calendar, with desktop widgets.**
+**Your Moodle and Canvas deadlines and open internships on one calendar, with desktop widgets.**
 
-Mercury is a free Mac app for students. It shows every Moodle assignment and every open
+Mercury is a free Mac app for students. It shows every Moodle or Canvas assignment and every open
 internship or spring week in one colour-coded list, pins anything due in the next 72 hours
 to the top, and keeps two widgets on your desktop up to date.
 
@@ -12,7 +12,8 @@ to the top, and keeps two widgets on your desktop up to date.
 
 ## What you can do
 
-- **See everything due**, colour-coded: Moodle, spring weeks, quant, software, AI/ML.
+- **See everything due**, colour-coded: coursework (Moodle and Canvas), spring weeks, quant,
+  software, AI/ML.
   Click a colour under the calendar to show only that type.
 - **Never miss a deadline:** anything due in under 72 hours is pinned to the top as Urgent.
 - **Track applications:** star roles, hide ones you don't want, and tick them off as applied.
@@ -29,7 +30,7 @@ Two widgets, each in small, medium and large. They hide roles you've hidden or a
 and have buttons to scroll, filter by type and show only starred roles.
 
 ![Internship openings widget](docs/screenshots/widget-internships.jpg)
-![Moodle deadlines widget](docs/screenshots/widget-moodle.jpg)
+![Deadlines widget](docs/screenshots/widget-moodle.jpg)
 
 ## Install
 
@@ -80,14 +81,18 @@ right-click **Mercury.app**, choose **Show in Finder**, and drag it into Applica
 
 ## Set up
 
-### Add your Moodle deadlines
+### Add your coursework (Moodle, Canvas or both)
 
-1. On Moodle, open **Calendar**, then **Export calendar** at the bottom of the page.
-2. Choose **All courses** and a time range, then click **Get calendar URL** and copy the link.
-3. In Mercury, click the **gear** button, paste the link under **Moodle calendar URL**,
-   and click **Done**.
+First copy your calendar link:
 
-Keep this link private: anyone who has it can see your calendar.
+- **Moodle:** open **Calendar**, then **Export calendar** at the bottom of the page. Choose
+  **All courses** and a time range, click **Get calendar URL**, and copy the link.
+- **Canvas:** open **Calendar**, click **Calendar Feed** on the right, and copy the link.
+
+Then in Mercury, click the **gear** button, paste the link under **Course calendar links**,
+and click **Done**. To add more than one, put each link on its own line.
+
+Keep these links private: anyone who has one can see your calendar.
 
 ### Add internships
 
@@ -98,7 +103,8 @@ Under **Openings feed URL** in Settings, paste a link to a list of roles. See
 
 Right-click your desktop, choose **Edit Widgets**, search for **Mercury**, and drag the
 widgets onto your desktop. Then right-click each widget, choose **Edit Widget**, and paste
-the same link you used in Settings.
+the same link you used in Settings. For the **Deadlines** widget you can paste several
+calendar links, separated by spaces.
 
 ## If something goes wrong
 
@@ -108,6 +114,8 @@ the same link you used in Settings.
 | Xcode says the bundle identifier *is not available* | Pick a different one, such as `com.yourname2.mercury`. |
 | The widgets aren't in the widget list | Quit Mercury, then run `killall chronod` in Terminal and open Mercury again. |
 | *The feed URL didn't return data* | Open the link in your browser to check it works. |
+| *Moodle didn't return a calendar* or *Canvas didn't return a calendar* | The link has expired or was copied wrongly. Copy it again from Moodle or Canvas and paste it in Settings. |
+| *One calendar link isn't a web address* | Each link must be a whole web address, starting with `https://`. Check for missing or extra characters. |
 
 ## The openings list
 
@@ -128,8 +136,8 @@ Only `firm` and `role` are required. `type` sets the colour, dates are written
 
 ## How it works
 
-Mercury is written in Swift with SwiftUI and WidgetKit. It downloads your Moodle calendar
-(an `.ics` file) and the openings list straight from your Mac, with no server or account.
+Mercury is written in Swift with SwiftUI and WidgetKit. It downloads your Moodle and Canvas
+calendars (`.ics` files) and the openings list straight from your Mac, with no server or account.
 Your starred, hidden and applied roles are stored in a shared App Group so the widgets can
 follow them. Company links come from matching firm names against two public GitHub repos.
 
@@ -142,4 +150,4 @@ widgets needs Apple's paid developer programme.
 - Interview questions: [snehasishroy/leetcode-companywise-interview-questions](https://github.com/snehasishroy/leetcode-companywise-interview-questions)
 - Internship listings: [SimplifyJobs](https://github.com/SimplifyJobs)
 
-Mercury isn't affiliated with the University of Cambridge or Moodle.
+Mercury isn't affiliated with the University of Cambridge, Moodle or Canvas.

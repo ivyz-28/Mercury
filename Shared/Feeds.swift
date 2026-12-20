@@ -6,18 +6,32 @@ import SwiftUI
 
 // MARK: - Model
 
+/// Which course system a calendar link comes from.
+enum CourseSite: String {
+    case moodle = "Moodle", canvas = "Canvas"
+
+    /// Canvas calendar feeds live under /feeds/calendars/; everything else is treated as Moodle.
+    init(url: URL) { self = url.path.contains("/feeds/calendars/") ? .canvas : .moodle }
+
+    var kind: ItemKind { self == .canvas ? .canvas : .moodle }
+}
+
 struct Deadline: Identifiable {
     let id: String
     let title: String
     let course: String?
     let date: Date
     var allDay = false   // date-only event: `date` is the end of that day
-    var uid = ""         // Moodle: "<event id>@<moodle address>"
+    var uid = ""         // Moodle: "<event id>@<moodle address>"; Canvas: "event-assignment-<id>"
+    var site = CourseSite.moodle
+    var link: URL? = nil // the event's own web page, when the feed gives one (Canvas does)
 
-    /// Moodle's calendar page for that day; each event there has a "Go to activity" button to the submission page.
+    /// Where "Open in Moodle/Canvas" goes: the event's own page if the feed gave one, else Moodle's calendar for that day,
+    /// where each event has a "Go to activity" button to the submission page.
     /// shortcut: Moodle's export has no direct activity link, so this is one click away; the feed would need a URL field to skip it.
-    var moodleURL: URL? {
-        guard let at = uid.firstIndex(of: "@") else { return nil }
+    var pageURL: URL? {
+        if let link { return link }
+        guard site == .moodle, let at = uid.firstIndex(of: "@") else { return nil }
         var c = URLComponents(string: "https://" + uid[uid.index(after: at)...] + "/calendar/view.php")
         c?.queryItems = [URLQueryItem(name: "view", value: "day"),
                          URLQueryItem(name: "time", value: String(Int(date.timeIntervalSince1970)))]
@@ -31,6 +45,8 @@ struct Deadline: Identifiable {
     }
 
     var isDeadline: Bool {
+        // Canvas marks assignments (and quizzes, which are assignments) in the UID; other events are plain calendar entries.
+        if site == .canvas { return uid.contains("assignment") }
         let t = title.lowercased()
         return ["due", "closes", "deadline"].contains { t.contains($0) }
     }
@@ -55,12 +71,13 @@ enum ICS {
         var inEvent = false
         var summary = "", uid = ""
         var course: String?
+        var link: URL?
         var start: Date?
         var allDay = false
 
         for line in lines {
             if line == "BEGIN:VEVENT" {
-                inEvent = true; summary = ""; uid = ""; course = nil; start = nil; allDay = false
+                inEvent = true; summary = ""; uid = ""; course = nil; link = nil; start = nil; allDay = false
                 continue
             }
             if line == "END:VEVENT" {
@@ -69,7 +86,8 @@ enum ICS {
                     let id = "\(uid.isEmpty ? summary : uid)|\(start.timeIntervalSince1970)"
                     // An all-day deadline is due by the end of its day, not at midnight before it.
                     out.append(Deadline(id: id, title: summary, course: course,
-                                        date: allDay ? start.addingTimeInterval(86399) : start, allDay: allDay, uid: uid))
+                                        date: allDay ? start.addingTimeInterval(86399) : start, allDay: allDay, uid: uid,
+                                        link: link))
                 }
                 inEvent = false
                 continue
@@ -84,6 +102,7 @@ enum ICS {
             case "SUMMARY":    summary = unescape(value)
             case "CATEGORIES": course = unescape(value)
             case "UID":        uid = value
+            case "URL":        link = URL(string: value).flatMap { $0.scheme == "https" ? $0 : nil }   // web pages only
             case "DTSTART":    start = parseDate(value); allDay = !value.contains("T")
             default:           break
             }
@@ -124,7 +143,12 @@ func feedURL(_ string: String?) -> URL? {
     #if DEBUG
     if url.scheme == "data" { return url }
     #endif
-    return url.scheme == "https" ? url : nil
+    // Calendar apps hand out webcal:// links, and some copies are http://; Moodle and Canvas both serve them over https.
+    if ["webcal", "http"].contains(url.scheme?.lowercased() ?? ""), var c = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+        c.scheme = "https"
+        return c.url
+    }
+    return url.scheme?.lowercased() == "https" ? url : nil
 }
 
 /// HTTP responses must be 200; non-HTTP ones (debug data: URLs) have no status code.
@@ -138,26 +162,61 @@ private let editHint = "Right-click the widget, choose Edit Widget, and paste yo
 private let editHint = "Long-press the widget, choose Edit Widget, and paste your"
 #endif
 
+/// Calendar links pasted together, one per line or separated by spaces (not commas: debug data: links contain them).
+func calendarLinks(_ string: String?) -> [String] {
+    (string ?? "").split(whereSeparator: \.isWhitespace).map(String.init)
+}
+
+/// Loads every calendar link (Moodle and Canvas alike) and merges them, soonest first.
 func loadDeadlines(urlString: String?, deadlinesOnly: Bool) async -> (events: [Deadline], message: String?) {
-    guard let url = feedURL(urlString) else {
-        return ([], "\(editHint) Moodle calendar URL.")
+    var seenLinks = Set<String>()
+    let links = calendarLinks(urlString).filter { seenLinks.insert($0).inserted }   // the same link pasted twice loads once
+    guard !links.isEmpty else { return ([], "\(editHint) Moodle or Canvas calendar link.") }
+    let results = await withTaskGroup(of: (events: [Deadline], message: String?).self) { group in
+        for link in links { group.addTask { await loadCalendar(link, deadlinesOnly: deadlinesOnly) } }
+        return await group.reduce(into: []) { $0.append($1) }
     }
+    var seenMessages = Set<String>(), seenEvents = Set<String>()
+    let messages = results.compactMap(\.message).filter { seenMessages.insert($0).inserted }
+    // Overlapping exports (two Moodle ranges, say) repeat the same events: keep one of each.
+    let events = results.flatMap(\.events).filter { seenEvents.insert($0.id).inserted }.sorted { $0.date < $1.date }
+    return (events, messages.isEmpty ? nil : messages.joined(separator: " "))
+}
+
+private func loadCalendar(_ link: String, deadlinesOnly: Bool) async -> (events: [Deadline], message: String?) {
+    guard let url = feedURL(link) else { return ([], "One calendar link isn't a web address (it should start with https://).") }
+    let site = CourseSite(url: url)
     do {
         let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 15))
-        guard isOK(response) else { return ([], "Moodle didn't return a calendar. Re-export the URL and paste it again.") }
-        return parseDeadlines(data, deadlinesOnly: deadlinesOnly, now: Date.now)
+        guard isOK(response) else { return ([], "\(site.rawValue) didn't return a calendar. Copy the link again and paste it.") }
+        return parseDeadlines(data, deadlinesOnly: deadlinesOnly, now: Date.now, site: site)
     } catch {
-        return ([], "Couldn't reach Moodle.")
+        return ([], "Couldn't reach \(site.rawValue).")
     }
 }
 
 /// Everything after the download: also used by the debug test gallery.
-func parseDeadlines(_ data: Data, deadlinesOnly: Bool, now: Date) -> (events: [Deadline], message: String?) {
+func parseDeadlines(_ data: Data, deadlinesOnly: Bool, now: Date, site: CourseSite = .moodle) -> (events: [Deadline], message: String?) {
     guard let text = String(data: data, encoding: .utf8), text.contains("BEGIN:VCALENDAR") else {
-        return ([], "Moodle didn't return a calendar. Re-export the URL and paste it again.")
+        return ([], "\(site.rawValue) didn't return a calendar. Copy the link again and paste it.")
     }
     var seen = Set<String>()
     var events = ICS.parse(text).filter { $0.date > now && seen.insert($0.id).inserted }   // drop exact duplicates
+        .map { d -> Deadline in
+            var d = d
+            d.site = site
+            // Canvas puts the course in brackets at the end of the title: "Essay 1 [ENGL 101]".
+            if site == .canvas, d.course == nil, d.title.hasSuffix("]"), let open = d.title.lastIndex(of: "[") {
+                let title = d.title[..<open].trimmingCharacters(in: .whitespaces)
+                let course = d.title[d.title.index(after: open)..<d.title.index(before: d.title.endIndex)].trimmingCharacters(in: .whitespaces)
+                // Only split when both halves are real ("[]", a title that is only "[X]", or nested brackets stay as typed).
+                if !title.isEmpty, !course.isEmpty, !course.contains("[") {
+                    d = Deadline(id: d.id, title: title, course: course,
+                                 date: d.date, allDay: d.allDay, uid: d.uid, site: site, link: d.link)
+                }
+            }
+            return d
+        }
     if deadlinesOnly { events = events.filter(\.isDeadline) }
     return (events.sorted { $0.date < $1.date }, nil)
 }
@@ -239,6 +298,7 @@ func filterOpenings(_ all: [Opening], keyword: String?, now: Date) -> [Opening] 
 /// What an item is. Every view colours items by kind, so the same colour always means the same thing.
 enum ItemKind: String, CaseIterable, Identifiable {
     case moodle = "Moodle"
+    case canvas = "Canvas"
     case spring = "Spring weeks"
     case quant = "Quant"
     case software = "Software"
@@ -250,6 +310,7 @@ enum ItemKind: String, CaseIterable, Identifiable {
     var color: Color {
         switch self {
         case .moodle:   .red
+        case .canvas:   .brown
         case .spring:   .purple
         case .quant:    .green
         case .software: .blue
@@ -262,6 +323,7 @@ enum ItemKind: String, CaseIterable, Identifiable {
     var shortName: String {
         switch self {
         case .moodle: "Moodle"
+        case .canvas: "Canvas"
         case .spring: "Spring"
         case .quant: "Quant"
         case .software: "SWE"
@@ -269,6 +331,9 @@ enum ItemKind: String, CaseIterable, Identifiable {
         case .other: "Other"
         }
     }
+
+    /// Coursework from Moodle or Canvas, as opposed to roles.
+    var isCoursework: Bool { self == .moodle || self == .canvas }
 
     /// The kinds the internships filter steps through (nil = all).
     static let openingFilters: [ItemKind?] = [nil, .spring, .quant, .software, .ai]
