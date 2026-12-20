@@ -1,11 +1,22 @@
 import Foundation
+import Security
 import Observation
 import WidgetKit
 
 /// Storage shared by the app and its widgets.
 enum SharedStore {
     /// Team-ID-prefixed App Group. On macOS this works with a free Personal Team (no provisioning profile).
-    static let groupID = "M5ZGJBU6CS.moodledeadlines"
+    /// Read from this app's own signed entitlements, so it always matches whoever's Team signed the build.
+    static let groupID: String = {
+        #if os(macOS)
+        if let task = SecTaskCreateFromSelf(nil),
+           let groups = SecTaskCopyValueForEntitlement(task, "com.apple.security.application-groups" as CFString, nil) as? [String],
+           let group = groups.first(where: { $0.hasSuffix(".moodledeadlines") }) {
+            return group
+        }
+        #endif
+        return "M5ZGJBU6CS.moodledeadlines"   // unsigned builds and previews
+    }()
 
     static var defaults: UserDefaults {
         #if os(macOS)

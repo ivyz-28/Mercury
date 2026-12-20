@@ -68,13 +68,6 @@ Apple needs each copy of an app to have its owner's name on it. In Xcode:
 3. Click the **MoodleWidgetExtension** target and do the same.
     - **Team:** your name again.
     - **Bundle Identifier:** `com.yourname.mercury.widget` (the same as above plus `.widget`).
-4. Find your **Team ID**: sign in at
-   [developer.apple.com/account](https://developer.apple.com/account) and look under
-   **Membership details**. It's 10 letters and numbers, like `A1B2C3D4E5`. (Or open
-   **Keychain Access**, double-click your *Apple Development* certificate, and copy its
-   **Organizational Unit**.)
-5. In the left sidebar, open **Shared → RoleStore.swift**. Near the top, replace
-   `M5ZGJBU6CS` with your Team ID, keeping the quotes and `.moodledeadlines`.
 
 ### 6. Run it
 
