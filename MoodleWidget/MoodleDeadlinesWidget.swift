@@ -10,10 +10,10 @@ import AppIntents
 
 struct MoodleConfigIntent: WidgetConfigurationIntent {
     static let title: LocalizedStringResource = "Deadlines"
-    static let description = IntentDescription("Paste your Moodle or Canvas calendar links, separated by spaces.")
+    static let description = IntentDescription("Uses the calendar links from Mercury's Settings. To show other calendars here, paste their links, separated by spaces.")
 
     // Name kept as calendarURL so widgets set up before Canvas support keep their link.
-    @Parameter(title: "Calendar links")
+    @Parameter(title: "Calendar links (optional)")
     var calendarURL: String?
 
     @Parameter(title: "Deadlines only", default: true)
@@ -29,12 +29,14 @@ struct Provider: AppIntentTimelineProvider {
 
     func snapshot(for configuration: MoodleConfigIntent, in context: Context) async -> DeadlinesEntry {
         if context.isPreview { return placeholder(in: context) }
-        let r = await loadDeadlines(urlString: configuration.calendarURL, deadlinesOnly: configuration.deadlinesOnly)
+        let r = await loadDeadlines(urlString: SharedStore.link(configuration.calendarURL, or: SharedStore.calendarKey),
+                                    deadlinesOnly: configuration.deadlinesOnly)
         return DeadlinesEntry(date: Date.now, events: r.events, message: r.message)
     }
 
     func timeline(for configuration: MoodleConfigIntent, in context: Context) async -> Timeline<DeadlinesEntry> {
-        let r = await loadDeadlines(urlString: configuration.calendarURL, deadlinesOnly: configuration.deadlinesOnly)
+        let r = await loadDeadlines(urlString: SharedStore.link(configuration.calendarURL, or: SharedStore.calendarKey),
+                                    deadlinesOnly: configuration.deadlinesOnly)
         // One entry now, plus one at each upcoming deadline, so passed items drop off without a refetch.
         let dates = [Date.now] + r.events.prefix(8).map(\.date)
         let entries = dates.map { DeadlinesEntry(date: $0, events: r.events, message: r.message) }

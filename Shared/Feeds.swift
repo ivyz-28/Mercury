@@ -1,6 +1,7 @@
 // Feeds.swift
 // Shared by the app and the widgets: data models, the .ics parser, feed loading and colours.
 
+import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -17,7 +18,7 @@ enum CourseSite: String {
 }
 
 struct Deadline: Identifiable {
-    let id: String
+    var id: String       // the event's UID (start time added only for recurring events): see ICS.parse
     let title: String
     let course: String?
     let date: Date
@@ -82,11 +83,12 @@ enum ICS {
             }
             if line == "END:VEVENT" {
                 if let start {
-                    // Recurring events share a UID, so the start time is part of the identity.
+                    // Keyed on the UID so a moved due date keeps its submitted tick. Recurring events share a UID,
+                    // so for those (and events with no UID) the start time is part of the identity: see below.
                     let id = "\(uid.isEmpty ? summary : uid)|\(start.timeIntervalSince1970)"
                     // An all-day deadline is due by the end of its day, not at midnight before it.
                     out.append(Deadline(id: id, title: summary, course: course,
-                                        date: allDay ? start.addingTimeInterval(86399) : start, allDay: allDay, uid: uid,
+                                        date: allDay ? endOfDay(start) : start, allDay: allDay, uid: uid,
                                         link: link))
                 }
                 inEvent = false
@@ -107,7 +109,14 @@ enum ICS {
             default:           break
             }
         }
-        return out
+        // A UID used by only one start time is stable on its own; drop the time from those IDs.
+        let startsPerUID = Dictionary(grouping: out.filter { !$0.uid.isEmpty }, by: \.uid).mapValues { Set($0.map(\.date)).count }
+        return out.map { d in
+            guard startsPerUID[d.uid] == 1 else { return d }
+            var d = d
+            d.id = d.uid
+            return d
+        }
     }
 
     private static func unescape(_ s: String) -> String {
@@ -156,11 +165,10 @@ private func isOK(_ response: URLResponse) -> Bool {
     (response as? HTTPURLResponse).map { $0.statusCode == 200 } ?? true
 }
 
-#if os(macOS)
-private let editHint = "Right-click the widget, choose Edit Widget, and paste your"
-#else
-private let editHint = "Long-press the widget, choose Edit Widget, and paste your"
-#endif
+
+/// Shown when no link is set, in the app's Settings or the widget's own.
+let noCalendarMessage = "Open Mercury, click Settings, and paste your Moodle or Canvas calendar link."
+let noFeedMessage = "Open Mercury, click Settings, and paste the internships list link."
 
 /// Calendar links pasted together, one per line or separated by spaces (not commas: debug data: links contain them).
 func calendarLinks(_ string: String?) -> [String] {
@@ -171,7 +179,7 @@ func calendarLinks(_ string: String?) -> [String] {
 func loadDeadlines(urlString: String?, deadlinesOnly: Bool) async -> (events: [Deadline], message: String?) {
     var seenLinks = Set<String>()
     let links = calendarLinks(urlString).filter { seenLinks.insert($0).inserted }   // the same link pasted twice loads once
-    guard !links.isEmpty else { return ([], "\(editHint) Moodle or Canvas calendar link.") }
+    guard !links.isEmpty else { return ([], noCalendarMessage) }
     let results = await withTaskGroup(of: (events: [Deadline], message: String?).self) { group in
         for link in links { group.addTask { await loadCalendar(link, deadlinesOnly: deadlinesOnly) } }
         return await group.reduce(into: []) { $0.append($1) }
@@ -186,12 +194,44 @@ func loadDeadlines(urlString: String?, deadlinesOnly: Bool) async -> (events: [D
 private func loadCalendar(_ link: String, deadlinesOnly: Bool) async -> (events: [Deadline], message: String?) {
     guard let url = feedURL(link) else { return ([], "One calendar link isn't a web address (it should start with https://).") }
     let site = CourseSite(url: url)
-    do {
-        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 15))
-        guard isOK(response) else { return ([], "\(site.rawValue) didn't return a calendar. Copy the link again and paste it.") }
-        return parseDeadlines(data, deadlinesOnly: deadlinesOnly, now: Date.now, site: site)
-    } catch {
-        return ([], "Couldn't reach \(site.rawValue).")
+    return await FeedCache.load(url, offline: "Couldn't reach \(site.rawValue).",
+                                broken: "\(site.rawValue) didn't return a calendar. Copy the link again and paste it.") {
+        parseDeadlines($0, deadlinesOnly: deadlinesOnly, now: Date.now, site: site)
+    }
+}
+
+/// The last good download of each link, kept in the shared store, so going offline (or a site having a bad day)
+/// shows the old copy with "last updated X ago" instead of emptying the app and widgets.
+enum FeedCache {
+    /// Downloads `url` and parses it; if that fails, parses the saved copy and says how old it is.
+    /// `parse` returns a message when the data is unusable, so a login page never replaces a good copy.
+    static func load<T>(_ url: URL, offline: String, broken: String,
+                        parse: (Data) -> (T, String?)) async -> (T, String?) {
+        let fresh = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 15))
+        var problem = offline
+        if let (data, response) = fresh {
+            problem = broken
+            if isOK(response) {
+                let result = parse(data)
+                guard let message = result.1 else { save(data, for: url); return result }
+                problem = message
+            }
+        }
+        guard let saved = SharedStore.defaults.dictionary(forKey: key(url)),
+              let data = saved["data"] as? Data, let at = saved["at"] as? Date else {
+            return (parse(Data()).0, problem)
+        }
+        return (parse(data).0, "Last updated \(at.formatted(.relative(presentation: .named))). \(problem)")
+    }
+
+    private static func save(_ data: Data, for url: URL) {
+        guard url.scheme == "https" else { return }   // debug data: links are already on the device
+        SharedStore.defaults.set(["data": data, "at": Date.now], forKey: key(url))
+    }
+
+    /// A hash, not the link itself: calendar links are private.
+    private static func key(_ url: URL) -> String {
+        "cache." + SHA256.hash(data: Data(url.absoluteString.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
     }
 }
 
@@ -246,34 +286,69 @@ struct Opening: Decodable, Identifiable {
             .trimmingCharacters(in: .whitespaces) ?? location
         return location.contains("/") || location.contains("+") ? "\(city) & more" : city
     }
-    var id: String { "\(firm)|\(role)|\(closes?.timeIntervalSince1970 ?? 0)" }
+    /// Firm + role + application link: stays the same when the closing date changes or passes,
+    /// so stars, hides and applied ticks stay attached.
+    var id: String { "\(firm)|\(role)|\(url ?? "")" }
+    /// The ID before build 34 (it included the closing date); RoleStore.migrate moves saved marks off it.
+    /// One row per role and place: the same role in two cities shows twice (and shares its star).
+    var rowID: String { "\(id)|\(location ?? "")" }
+    var legacyID: String { "\(firm)|\(role)|\(closes?.timeIntervalSince1970 ?? 0)" }
+}
+
+extension Opening {
+    private enum Keys: String, CodingKey { case firm, role, type, closes, posted, location, url }
+
+    /// Lenient: an empty or missing date means none ("closes": "" is a rolling role). A missing firm or role,
+    /// or a date that isn't yyyy-MM-dd, throws, and parseOpenings skips just that entry.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        func date(_ key: Keys) throws -> Date? {
+            guard let s = try c.decodeIfPresent(String.self, forKey: key)?.trimmingCharacters(in: .whitespaces), !s.isEmpty
+            else { return nil }
+            guard let d = Opening.dayFormat.date(from: s) else {
+                throw DecodingError.dataCorruptedError(forKey: key, in: c, debugDescription: "Not yyyy-MM-dd: \(s)")
+            }
+            return d
+        }
+        self.init(firm: try c.decode(String.self, forKey: .firm), role: try c.decode(String.self, forKey: .role),
+                  type: try? c.decodeIfPresent(String.self, forKey: .type), closes: try date(.closes), posted: try date(.posted),
+                  location: try? c.decodeIfPresent(String.self, forKey: .location),
+                  url: try? c.decodeIfPresent(String.self, forKey: .url))
+    }
+
+    static let dayFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+}
+
+/// Decodes one list entry without failing the whole list.
+private struct Lenient<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
 }
 
 // MARK: - Fetching
 
 func loadOpenings(urlString: String?, keyword: String?) async -> (openings: [Opening], message: String?) {
     guard let url = feedURL(urlString) else {
-        return ([], "\(editHint) openings feed URL.")
+        return ([], noFeedMessage)
     }
-    do {
-        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 15))
-        guard isOK(response) else { return ([], "The feed URL didn't return data.") }
-        return parseOpenings(data, keyword: keyword, now: Date.now)
-    } catch {
-        return ([], "Couldn't reach the feed.")
+    return await FeedCache.load(url, offline: "Couldn't reach the internships list.", broken: "The internships list link didn't work. Copy it again from the README.") {
+        parseOpenings($0, keyword: keyword, now: Date.now)
     }
 }
 
 /// Everything after the download: also used by the debug test gallery.
 func parseOpenings(_ data: Data, keyword: String?, now: Date) -> (openings: [Opening], message: String?) {
-    let f = DateFormatter()
-    f.locale = Locale(identifier: "en_US_POSIX")
-    f.dateFormat = "yyyy-MM-dd"
-    let decoder = JSONDecoder()
-    decoder.dateDecodingStrategy = .formatted(f)
-    guard let all = try? decoder.decode([Opening].self, from: data) else {
-        return ([], "The feed isn't in the openings.json format.")
+    // One bad entry (a typo in manual.json, say) is skipped; the rest still show.
+    guard let entries = try? JSONDecoder().decode([Lenient<Opening>].self, from: data) else {
+        return ([], "The internships list link doesn't point to a list of roles. Copy it again from the README.")
     }
+    let all = entries.compactMap(\.value)
+    if all.isEmpty && !entries.isEmpty { return ([], "None of the \(entries.count) roles in the internships list could be read.") }
     return (filterOpenings(all, keyword: keyword, now: now), nil)
 }
 
@@ -283,9 +358,9 @@ func filterOpenings(_ all: [Opening], keyword: String?, now: Date) -> [Opening] 
     let k = keyword?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
     var seen = Set<String>()
     return all
-        .filter { seen.insert($0.id).inserted }   // the same role listed twice shows once
+        .filter { seen.insert($0.rowID).inserted }   // the same role listed twice shows once (but once per city)
         .filter { ($0.closes ?? .distantFuture) >= today }
-        .filter { k.isEmpty || "\($0.firm) \($0.role) \($0.type ?? "")".lowercased().contains(k) }
+        .filter { k.isEmpty || matchesSearch(k, in: "\($0.firm) \($0.role) \($0.type ?? "")") }
         .sorted { a, b in
             let ca = a.closes ?? .distantFuture, cb = b.closes ?? .distantFuture
             return ca != cb ? ca < cb : (a.posted ?? .distantPast) > (b.posted ?? .distantPast)
@@ -322,7 +397,7 @@ enum ItemKind: String, CaseIterable, Identifiable {
 
     var color: Color {
         switch self {
-        case .moodle:      .red
+        case .moodle:      .indigo   // not red: red means Urgent
         case .canvas:      .brown
         case .spring:      .purple
         case .quant:       .green
@@ -334,8 +409,8 @@ enum ItemKind: String, CaseIterable, Identifiable {
         case .research:    Color(hex: 0xA3D10D)   // lime
         case .banking:     Color(hex: 0xE3B000)   // gold
         case .consulting:  Color(hex: 0x0369A1)   // deep sea blue
-        case .law:         Color(hex: 0x9F1239)   // crimson
-        case .policy:      Color(hex: 0x57534E)   // warm slate
+        case .law:         Color(light: 0x9F1239, dark: 0xFB7185)   // crimson (rose in dark mode)
+        case .policy:      Color(light: 0x57534E, dark: 0xA8A29E)   // warm slate (lighter in dark mode)
         case .charity:     Color(hex: 0xC4B5FD)   // lavender
         case .media:       Color(hex: 0x7D8C2A)   // olive
         case .marketing:   Color(hex: 0xD4A373)   // tan
@@ -346,17 +421,14 @@ enum ItemKind: String, CaseIterable, Identifiable {
     /// Short label for tight spaces (small widget filter).
     var shortName: String {
         switch self {
-        case .software: "SWE"
         case .spring: "Spring"
-        case .hardware: "HW"
-        case .product: "Prod"
         case .engineering: "Eng"
-        case .research: "Res"
+        case .research: "Research"
         case .banking: "Fin"
         case .consulting: "Consult"
         case .policy: "Policy"
         case .media: "Media"
-        case .marketing: "Biz"
+        case .marketing: "Business"
         case .other: "Other"
         default: rawValue
         }
@@ -375,6 +447,17 @@ enum ItemKind: String, CaseIterable, Identifiable {
 }
 
 extension Color {
+    /// A colour that changes with light and dark mode, for ones too dark to read on a dark background.
+    init(light: UInt32, dark: UInt32) {
+        #if os(macOS)
+        self.init(nsColor: NSColor(name: nil) { appearance in
+            NSColor(Color(hex: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light))
+        })
+        #else
+        self.init(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(Color(hex: dark)) : UIColor(Color(hex: light)) })
+        #endif
+    }
+
     /// 0xRRGGBB. The role colours were picked so no two look alike on light or dark backgrounds.
     init(hex: UInt32) {
         self.init(red: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
@@ -394,10 +477,20 @@ enum Interests {
 }
 
 extension Opening {
-    /// Kind worked out from the feed's free-text `type`, e.g. "Spring week" or "Quant internship".
+    /// Kind worked out from the feed's free-text `type` ("Spring week", "Quant internship"). Reed roles go by their
+    /// title first: the feed files them under the search that found them, so a "Marketing Intern" found by a finance
+    /// search would otherwise be Banking. (SimplifyJobs' types are picked by hand, and better than its titles.)
     var kind: ItemKind {
+        if applyURL?.host?.hasSuffix("reed.co.uk") == true {
+            let fromTitle = Self.kind(of: role)
+            if fromTitle != .other { return fromTitle }
+        }
+        return Self.kind(of: type ?? "")
+    }
+
+    static func kind(of text: String) -> ItemKind {
         // Whole words, so "ai" inside "trainee" or "retail" doesn't count.
-        let words = Set((type ?? "").lowercased().split(whereSeparator: { !($0.isLetter || $0.isNumber) }).map(String.init))
+        let words = Set(text.lowercased().split(whereSeparator: { !($0.isLetter || $0.isNumber) }).map(String.init))
         // First match wins, so "Software engineering internship" is Software and "Bank spring week" is a spring week.
         // Keep README.md (internship-feed) in step with these lists.
         func any(_ list: Set<String>) -> Bool { !words.isDisjoint(with: list) }
@@ -405,8 +498,9 @@ extension Opening {
         if words.contains("spring") && !words.contains("boot") { return .spring }   // not "Spring Boot developer"
         if ["day", "week", "programme", "program", "event"].contains(where: { pair("insight", $0) }) { return .spring }
         if any(["quant", "quants", "quantitative", "trading", "trader"]) { return .quant }
-        if any(["law", "legal", "solicitor", "solicitors", "barrister", "pupillage", "paralegal", "compliance", "vacation"])
+        if any(["law", "legal", "solicitor", "solicitors", "barrister", "pupillage", "paralegal", "compliance"])
             || pair("training", "contract") { return .law }
+        if any(["consulting", "consultancy", "consultant"]) { return .consulting }   // "Technology consulting" isn't Software
         if any(["software", "swe", "developer", "developers", "technology", "tech", "cyber", "cybersecurity", "devops",
                 "frontend", "backend", "web", "computing", "computer"]) { return .software }
         if any(["ai", "ml", "data", "artificial"]) || pair("machine", "learning") { return .ai }
@@ -426,11 +520,13 @@ extension Opening {
         if any(["engineering", "engineer", "engineers", "mechanical", "civil", "aerospace", "chemical", "structural",
                 "manufacturing", "materials", "surveying"]) { return .engineering }
         if any(["research", "researcher", "urop", "lab"]) { return .research }
+        if any(["vacation"]) { return .law }   // last: an "Engineering vacation scheme" is Engineering
         return .other
     }
 
-    /// Posted in the last 7 days. Roles with no posting date (ones you added by hand, with a deadline) always count.
-    func isRecent(now: Date) -> Bool { posted.map { daysUntil($0, now: now) >= -7 } ?? true }
+    /// Posted in the last 7 days (today and the 6 before). Roles with no posting date count only if they have a
+    /// deadline (ones you added by hand); a job-board role with no dates would otherwise sit at the top for ever.
+    func isRecent(now: Date) -> Bool { posted.map { daysUntil($0, now: now) >= -6 } ?? (closes != nil) }
 
     /// Posted within about a day. The feed only has dates, not times, so this means posted today or yesterday.
     func isNew(now: Date) -> Bool { posted.map { daysUntil($0, now: now) >= -1 } ?? false }
@@ -441,6 +537,26 @@ extension Opening {
     }
 }
 
+/// The last second of `date`'s day. Not start + 86399 s: the days the clocks change are 23 or 25 hours long,
+/// and that put all-day deadlines on the wrong day at the end of March and October.
+func endOfDay(_ date: Date) -> Date {
+    let cal = Calendar.current
+    return cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: date))!.addingTimeInterval(-1)
+}
+
+/// Words for search, cut the same way for what you type and for the text searched: lowercased, accents dropped,
+/// split at anything but letters, digits, + and # (so "C++" and "C#" stay words, and "AI/ML" is "ai" + "ml").
+func searchTokens(_ s: String) -> [String] {
+    s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        .split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "+" || $0 == "#") }).map(String.init)
+}
+
+/// Every word of `query` starts a word of `text`, so "ai" finds AI roles but not "trainee", and "lon" finds London.
+func matchesSearch(_ query: String, in text: String) -> Bool {
+    let words = searchTokens(text)
+    return searchTokens(query).allSatisfy { q in words.contains { $0.hasPrefix(q) } }
+}
+
 /// Whole calendar days from today to `date` (0 = today, 1 = tomorrow).
 func daysUntil(_ date: Date, now: Date) -> Int {
     let cal = Calendar.current
@@ -449,7 +565,7 @@ func daysUntil(_ date: Date, now: Date) -> Int {
 
 /// Due in under 72 hours. A date-only deadline counts until the end of that day.
 func isUrgent(_ date: Date, now: Date, dateOnly: Bool = false) -> Bool {
-    let due = dateOnly ? Calendar.current.startOfDay(for: date).addingTimeInterval(86399) : date
+    let due = dateOnly ? endOfDay(date) : date
     let left = due.timeIntervalSince(now)
     return left >= 0 && left < 72 * 3600
 }

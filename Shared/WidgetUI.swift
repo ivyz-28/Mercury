@@ -97,31 +97,39 @@ struct OpeningFilterIntent: AppIntent {
     static let isDiscoverable = false
 
     @Parameter(title: "Filter") var filter: String   // an ItemKind raw value, or "" for all
+    @Parameter(title: "Widget") var widget: String   // widgetStateKey
 
     init() {}
-    init(filter: String) { self.filter = filter }
+    init(filter: String, widget: String) { self.filter = filter; self.widget = widget }
 
     func perform() async throws -> some IntentResult {
-        UserDefaults.standard.set(filter, forKey: "filter.InternshipOpenings")
-        UserDefaults.standard.set(0, forKey: "scroll.InternshipOpenings")   // start the new list at the top
+        UserDefaults.standard.set(filter, forKey: "filter.\(widget)")
+        UserDefaults.standard.set(0, forKey: "scroll.\(widget)")   // start the new list at the top
         return .result()
     }
 }
 
-func currentOpeningFilter() -> ItemKind? {
-    ItemKind(rawValue: UserDefaults.standard.string(forKey: "filter.InternshipOpenings") ?? "")
+/// Scroll position, filter and starred-only are saved per widget kind and size. WidgetKit doesn't say which copy of
+/// a widget was tapped, so two copies of the same size still move together.
+/// shortcut: shared by same-size copies; give each copy its own state if WidgetKit ever exposes an instance ID.
+/// (These live in the widget's own settings: the app never reads them, and they never change stars or hides.)
+func widgetStateKey(_ kind: String, _ family: WidgetFamily) -> String { "\(kind).\(family)" }
+
+func currentOpeningFilter(_ widget: String) -> ItemKind? {
+    ItemKind(rawValue: UserDefaults.standard.string(forKey: "filter.\(widget)") ?? "")
 }
 
 /// Capsule showing the current filter; each tap moves to the next one (All → Spring weeks → Quant → …).
 struct FilterButton: View {
     let current: ItemKind?
+    let widget: String
     var compact = false   // small widget: short names so the capsule never truncates
 
     var body: some View {
         let filters = ItemKind.openingFilters
         let next = filters[((filters.firstIndex(of: current) ?? 0) + 1) % filters.count]
         let name = compact ? (current?.shortName ?? "All") : (current?.rawValue ?? "All roles")
-        Button(intent: OpeningFilterIntent(filter: next?.rawValue ?? "")) {
+        Button(intent: OpeningFilterIntent(filter: next?.rawValue ?? "", widget: widget)) {
             HStack(spacing: 4) {
                 if let current { Circle().fill(current.color).frame(width: 7, height: 7) }
                 Text(name)
@@ -150,28 +158,30 @@ struct StarredOnlyIntent: AppIntent {
     static let isDiscoverable = false
 
     @Parameter(title: "Starred only") var on: Bool
+    @Parameter(title: "Widget") var widget: String   // widgetStateKey
 
     init() {}
-    init(on: Bool) { self.on = on }
+    init(on: Bool, widget: String) { self.on = on; self.widget = widget }
 
     func perform() async throws -> some IntentResult {
-        UserDefaults.standard.set(on, forKey: "starredOnly.InternshipOpenings")
-        UserDefaults.standard.set(0, forKey: "scroll.InternshipOpenings")   // start the new list at the top
+        UserDefaults.standard.set(on, forKey: "starredOnly.\(widget)")
+        UserDefaults.standard.set(0, forKey: "scroll.\(widget)")   // start the new list at the top
         return .result()
     }
 }
 
-func currentStarredOnly() -> Bool {
-    UserDefaults.standard.bool(forKey: "starredOnly.InternshipOpenings")
+func currentStarredOnly(_ widget: String) -> Bool {
+    UserDefaults.standard.bool(forKey: "starredOnly.\(widget)")
 }
 
 /// Star in the widget's top-right corner: filled = starred roles only, empty = all roles.
 struct StarredToggle: View {
     let starredOnly: Bool
+    let widget: String
     var size: CGFloat = 22
 
     var body: some View {
-        Button(intent: StarredOnlyIntent(on: !starredOnly)) {
+        Button(intent: StarredOnlyIntent(on: !starredOnly, widget: widget)) {
             Label(starredOnly ? "Showing starred roles only" : "Show starred roles only",
                   systemImage: starredOnly ? "star.fill" : "star")
                 .labelStyle(.iconOnly)
@@ -229,16 +239,16 @@ struct DeadlinesView: View {
     }
 
     private func content(limit: Int, threeLine: Bool) -> some View {
-        let offset = scrollOffset(kind: "MoodleDeadlines", count: upcoming.count, limit: limit,
+        let offset = scrollOffset(kind: widgetStateKey("MoodleDeadlines", family), count: upcoming.count, limit: limit,
                                   override: pageOverride.map { $0 * limit })
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Label("Due", systemImage: "graduationcap.fill")
                     .font(WidgetStyle.header)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.indigo)
                 Spacer(minLength: 4)
                 if upcoming.count > limit {
-                    ScrollButtons(kind: "MoodleDeadlines", offset: offset, count: upcoming.count, limit: limit,
+                    ScrollButtons(kind: widgetStateKey("MoodleDeadlines", family), offset: offset, count: upcoming.count, limit: limit,
                                   size: headerButtonSize(family))
                 }
             }
@@ -309,20 +319,19 @@ struct OpeningsView: View {
     var pageOverride: Int? = nil              // test gallery: show a given page (999 = last)
     var filterOverride: ItemKind?? = nil      // test gallery: .some(nil) = "All roles"
     var starredOnlyOverride: Bool? = nil      // test gallery: force the All / Starred tab
-    var prepCompaniesOverride: [[String]]? = nil   // test gallery: fixed OA / interview company lists
 
     private var family: WidgetFamily { familyOverride ?? envFamily }
     private var small: Bool { family == .systemSmall }
     private let roles = RoleStore()   // the app's starred / hidden / applied roles (shared store)
-    private var oaCompanies: [[String]] { prepCompaniesOverride ?? OALinks.cached }
 
     private var interests: Set<ItemKind> { interestsOverride ?? Interests.selected }
     /// A filter left on a type you've since switched off in Settings falls back to all roles.
     private var filter: ItemKind? {
-        let f = filterOverride ?? currentOpeningFilter()
+        let f = filterOverride ?? currentOpeningFilter(stateKey)
         return f.flatMap { interests.contains($0) ? $0 : nil }
     }
-    private var starredOnly: Bool { starredOnlyOverride ?? currentStarredOnly() }
+    private var starredOnly: Bool { starredOnlyOverride ?? currentStarredOnly(stateKey) }
+    private var stateKey: String { widgetStateKey("InternshipOpenings", family) }
     /// Hidden and applied roles left out; starred roles first, otherwise the feed's order.
     private var shown: [Opening] {
         let interests = interests   // read the shared setting once, not per role
@@ -331,7 +340,7 @@ struct OpeningsView: View {
             .filter { !starredOnly || roles.starred.contains($0.element.id) }
             .filter { interests.contains($0.element.kind) }   // only the role types chosen in the app's Settings
             .filter { filter == nil || $0.element.kind == filter }
-            .filter { $0.element.isRecent(now: entry.date) }   // only roles posted in the last week
+            .filter { starredOnly || $0.element.isRecent(now: entry.date) }   // only roles posted in the last week (starred: all)
             .sorted { a, b in
                 // Newest first; hand-added roles (no posting date, usually with a deadline) at the very top.
                 let (pa, pb) = (a.element.posted ?? .distantFuture, b.element.posted ?? .distantFuture)
@@ -349,32 +358,36 @@ struct OpeningsView: View {
     }
 
     private func content(limit: Int, threeLine: Bool) -> some View {
-        let offset = scrollOffset(kind: "InternshipOpenings", count: shown.count, limit: limit,
+        let offset = scrollOffset(kind: stateKey, count: shown.count, limit: limit,
                                   override: pageOverride.map { $0 * limit })
         return VStack(alignment: .leading, spacing: 6) {
-            if let message = entry.message {
+            if let message = entry.message, entry.openings.isEmpty {
                 Label("Openings", systemImage: "briefcase.fill").font(WidgetStyle.header)
                 Text(message).font(WidgetStyle.message).foregroundStyle(.secondary)
             } else {
                 HStack(spacing: small ? 4 : 6) {
-                    FilterButton(current: filter, compact: small)
+                    FilterButton(current: filter, widget: stateKey, compact: small)
                     Spacer(minLength: small ? 0 : 4)
                     if shown.count > limit {
-                        ScrollButtons(kind: "InternshipOpenings", offset: offset, count: shown.count, limit: limit,
+                        ScrollButtons(kind: stateKey, offset: offset, count: shown.count, limit: limit,
                                       size: headerButtonSize(family))
                     }
-                    StarredToggle(starredOnly: starredOnly, size: headerButtonSize(family))
+                    StarredToggle(starredOnly: starredOnly, widget: stateKey, size: headerButtonSize(family))
                 }
                 .padding(.bottom, 2)
+                // Offline: the saved copy is listed below, with how old it is.
+                if let message = entry.message {
+                    Text(message).font(WidgetStyle.small).foregroundStyle(.secondary).lineLimit(1)
+                }
                 if shown.isEmpty {
                     Text(starredOnly ? "No starred roles\(filter.map { " in \($0.rawValue)" } ?? "")"
                          : interests.isEmpty ? "Choose role types in Mercury's Settings" : filter == nil ? "No roles posted this week" : "No new \(filter!.rawValue.lowercased()) roles this week")
                         .font(WidgetStyle.rowTitle).foregroundStyle(.secondary)
                 }
-                ForEach(shown.dropFirst(offset).prefix(limit)) { o in
-                    // Medium/Large: tapping a role opens its OA-questions page (small widgets open the app).
-                    if !small, let prep = OALinks.first(firm: o.firm, kind: o.kind, companies: oaCompanies) {
-                        Link(destination: prep.url) { row(o, threeLine: threeLine, prep: prep) }
+                ForEach(shown.dropFirst(offset).prefix(entry.message == nil ? limit : max(1, limit - 1)), id: \.rowID) { o in
+                    // Medium/Large: tapping a role opens its application page (small widgets open the app).
+                    if !small, let url = o.applyURL {
+                        Link(destination: url) { row(o, threeLine: threeLine) }
                             .buttonStyle(.plain)   // keep the row's own colours instead of link blue
                     } else {
                         row(o, threeLine: threeLine)
@@ -387,7 +400,7 @@ struct OpeningsView: View {
     }
 
     // Colour key: side bar + tag = type of role, date colour = how soon it closes.
-    private func row(_ o: Opening, threeLine: Bool, prep: OALinks.PrepLink? = nil) -> some View {
+    private func row(_ o: Opening, threeLine: Bool) -> some View {
         HStack(alignment: .top, spacing: 7) {
             RoundedRectangle(cornerRadius: 1.5).fill(o.kind.color).frame(width: 3)
             VStack(alignment: .leading, spacing: 2) {
@@ -408,10 +421,6 @@ struct OpeningsView: View {
                     Text(o.displayFirm).font(WidgetStyle.rowTitle).lineLimit(1).layoutPriority(1)
                     if let place = o.shortLocation {
                         Text("| \(place)").foregroundStyle(.secondary).lineLimit(1)   // location gives way first
-                    }
-                    if let prep {   // which page a tap opens: OA or interview questions
-                        Image(systemName: prep.icon).font(.system(size: 10)).foregroundStyle(.secondary)
-                            .accessibilityLabel("Opens \(prep.name)")
                     }
                     if !small {
                         Spacer(minLength: 4)

@@ -8,7 +8,7 @@ enum OALinks {
     struct Source {
         let name: String          // button title in the app
         let icon: String          // SF Symbol, also used on widget rows
-        let apiURL: String        // GitHub contents API for the folder that holds one folder per company
+        let apiURL: String        // GitHub trees API for the folder that holds one folder per company (the contents API stops at 1,000)
         let key: String           // cache key in the shared store
         let page: (String) -> String
     }
@@ -16,12 +16,12 @@ enum OALinks {
     struct PrepLink: Hashable { let name: String; let icon: String; let url: URL }
 
     static let sources = [
-        Source(name: "OA questions", icon: "doc.text.magnifyingglass",
-               apiURL: "https://api.github.com/repos/kevin-2023-code/Tech-OA-Questions/contents/companies",
+        Source(name: "Online test questions", icon: "doc.text.magnifyingglass",
+               apiURL: "https://api.github.com/repos/kevin-2023-code/Tech-OA-Questions/git/trees/main:companies",
                key: "oa.companies",
                page: { "https://github.com/kevin-2023-code/Tech-OA-Questions/blob/main/companies/\($0)/README.md" }),
         Source(name: "Interview questions", icon: "bubble.left.and.text.bubble.right",
-               apiURL: "https://api.github.com/repos/snehasishroy/leetcode-companywise-interview-questions/contents",
+               apiURL: "https://api.github.com/repos/snehasishroy/leetcode-companywise-interview-questions/git/trees/master",
                key: "leetcode.companies",
                page: { "https://github.com/snehasishroy/leetcode-companywise-interview-questions/blob/master/\($0)/all.csv" }),
     ]
@@ -76,7 +76,10 @@ enum OALinks {
         return kept.joined()
     }
 
-    private struct Entry: Decodable { let name: String; let type: String }
+    private struct Tree: Decodable {
+        struct Entry: Decodable { let path: String; let type: String }
+        let tree: [Entry]
+    }
 
     /// Fetches the company lists at most once a day; keeps a source's old list if GitHub can't be reached.
     static func refreshIfStale() async {
@@ -89,8 +92,8 @@ enum OALinks {
             request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
             guard let result = try? await URLSession.shared.data(for: request),
                   (result.1 as? HTTPURLResponse)?.statusCode == 200,
-                  let entries = try? JSONDecoder().decode([Entry].self, from: result.0) else { continue }
-            let names = entries.filter { $0.type == "dir" }.map(\.name)
+                  let entries = try? JSONDecoder().decode(Tree.self, from: result.0).tree else { continue }
+            let names = entries.filter { $0.type == "tree" }.map(\.path)
             guard !names.isEmpty else { continue }
             d.set(names, forKey: source.key)
             changed = true

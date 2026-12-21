@@ -9,9 +9,9 @@ import AppIntents
 
 struct InternshipsConfigIntent: WidgetConfigurationIntent {
     static let title: LocalizedStringResource = "Internship openings"
-    static let description = IntentDescription("Paste the URL of your openings.json feed.")
+    static let description = IntentDescription("Uses the openings feed link from Mercury's Settings. To show a different feed here, paste its link.")
 
-    @Parameter(title: "Feed URL")
+    @Parameter(title: "Feed link (optional)")
     var feedURL: String?
 
     @Parameter(title: "Keyword filter (optional)")
@@ -27,12 +27,12 @@ struct OpeningsProvider: AppIntentTimelineProvider {
 
     func snapshot(for configuration: InternshipsConfigIntent, in context: Context) async -> OpeningsEntry {
         if context.isPreview { return placeholder(in: context) }
-        let r = await loadOpenings(urlString: configuration.feedURL, keyword: configuration.keyword)
+        let r = await loadOpenings(urlString: SharedStore.link(configuration.feedURL, or: SharedStore.feedKey), keyword: configuration.keyword)
         return OpeningsEntry(date: Date.now, openings: r.openings, message: r.message)
     }
 
     func timeline(for configuration: InternshipsConfigIntent, in context: Context) async -> Timeline<OpeningsEntry> {
-        let r = await loadOpenings(urlString: configuration.feedURL, keyword: configuration.keyword)
+        let r = await loadOpenings(urlString: SharedStore.link(configuration.feedURL, or: SharedStore.feedKey), keyword: configuration.keyword)
         let retry: TimeInterval = r.message == nil ? 3 * 3600 : 30 * 60
         return Timeline(entries: [OpeningsEntry(date: Date.now, openings: r.openings, message: r.message)],
                         policy: .after(Date.now.addingTimeInterval(retry)))

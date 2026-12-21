@@ -1,7 +1,7 @@
 #if DEBUG
 // WidgetGallery.swift (Debug builds only)
 // Draws both widgets at every size for every edge case, using the same parsing and the same views as the
-// real widgets (only the network download is skipped). Open it from the app's Debug (ladybug) menu.
+// real widgets (only the network download is skipped). Open it from the Developer menu in the menu bar (Debug builds only).
 
 import SwiftUI
 import WidgetKit
@@ -118,17 +118,30 @@ enum TestFixtures {
             o("Unilever", "Marketing Intern", "Marketing internship", posted: -3, location: "London, UK"),
             o("Goldman Sachs", "Spring Insight", "Investment banking spring week", closes: 7, location: "London, UK"),
             o("Mystery Co", "Intern", "Internship", posted: -4)])),
-        ("O20 Posting age: hand-added role on top, then NEW today, NEW yesterday, 3 days, 7 days; 8 and 30 days hidden", json([
+        ("O20 Posting age: hand-added role on top, then NEW today, NEW yesterday, 3 days, 6 days; 7, 8 and 30 days hidden", json([
             o("Old Co", "Analyst Intern", "Quant internship", posted: -30),
+            o("Six Co", "SWE Intern", "Software internship", posted: -6),
             o("Week Co", "SWE Intern", "Software internship", posted: -7),
             o("Eight Co", "SWE Intern", "Software internship", posted: -8),
             o("Three Co", "Quant Intern", "Quant internship", posted: -3),
             o("Today Co", "ML Intern", "AI/ML/Data internship", posted: 0),
             o("Yesterday Co", "Quant Intern", "Quant internship", posted: -1),
             o("Hand Added", "Spring Insight", "Spring week", closes: 12)])),
+        ("O21 Types: Engineering, Consulting, Marketing (Reed role, despite a Banking type), Law; same role in London and Leeds shows twice", json([
+            o("Arup", "Vacation Scheme", "Engineering vacation scheme", posted: -1, location: "London, UK"),
+            o("Accenture", "Analyst", "Technology consulting", posted: -1, location: "London, UK"),
+            o("HSBC", "Marketing Intern", "Banking internship", posted: -1, location: "London, UK", url: "https://www.reed.co.uk/jobs/1"),
+            o("Clifford Chance", "Vacation Scheme", "Law vacation scheme", posted: -2, location: "London, UK"),
+            o("Two City Co", "Summer Intern", "Software internship", posted: -2, location: "London, UK", url: "https://example.com/two"),
+            o("Two City Co", "Summer Intern", "Software internship", posted: -2, location: "Leeds, UK", url: "https://example.com/two")])),
         ("B1 Malformed JSON (expect error text)", "[{\"firm\": \"Oops\", \"role\": "),
         ("B2 Object instead of list (expect error text)", "{\"firm\": \"x\"}"),
         ("B3 Bad date format (expect error text)", "[{\"firm\": \"Date Co\", \"role\": \"x\", \"closes\": \"10/01/2027\"}]"),
+        ("B4 Bad entries among good ones: Good Co shows; bad date and missing firm skipped (Empty Close Co is read but, with no dates, only the app lists it)",
+         "[{\"firm\": \"Good Co\", \"role\": \"Analyst\", \"type\": \"Quant internship\", \"closes\": \"\(day(9))\"},"
+         + " {\"firm\": \"Bad Date Co\", \"role\": \"x\", \"closes\": \"10/01/2027\"},"
+         + " {\"role\": \"No firm\"},"
+         + " {\"firm\": \"Empty Close Co\", \"role\": \"Rolling role\", \"type\": \"Spring week\", \"closes\": \"\"}]"),
     ]
 
     /// UTC timestamp `hours` from now, in .ics format.
@@ -158,7 +171,8 @@ enum TestFixtures {
 
     private static func ics(_ events: [(String, String, Double)]) -> String {
         let body = events.enumerated().map { i, e in
-            "BEGIN:VEVENT\r\nUID:\(i)@test\r\nSUMMARY:\(e.0)\r\nCATEGORIES:\(e.1)\r\n"
+            // UIDs are unique across calendars in real feeds (RFC 5545), so make them unique across fixtures too.
+            "BEGIN:VEVENT\r\nUID:\(i)-\(e.0.filter(\.isLetter))@test\r\nSUMMARY:\(e.0)\r\nCATEGORIES:\(e.1)\r\n"
             + "DTSTART:\(stamp(e.2))\r\nEND:VEVENT\r\n"
         }.joined()
         return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n\(body)END:VCALENDAR\r\n"
@@ -254,32 +268,32 @@ struct WidgetGallery: View {
                     ForEach(TestFixtures.openings, id: \.0) { name, text in
                         let r = parseOpenings(Data(text.utf8), keyword: nil, now: .now)
                         let entry = OpeningsEntry(date: .now, openings: r.openings, message: r.message)
-                        caseRow(name) { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: entry, familyOverride: $0, filterOverride: .some(nil), prepCompaniesOverride: TestFixtures.prepCompanies) }
+                        caseRow(name) { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: entry, familyOverride: $0, filterOverride: .some(nil)) }
                     }
                     let mixed = parseOpenings(Data(TestFixtures.openings[4].1.utf8), keyword: nil, now: .now)
                     let mixedEntry = OpeningsEntry(date: .now, openings: mixed.openings, message: nil)
                     let every = parseOpenings(Data(TestFixtures.openings.first { $0.0.hasPrefix("O19") }!.1.utf8), keyword: nil, now: .now)
                     let everyEntry = OpeningsEntry(date: .now, openings: every.openings, message: nil)
-                    caseRow("O5 page 2") { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: mixedEntry, familyOverride: $0, pageOverride: 1, filterOverride: .some(nil), prepCompaniesOverride: TestFixtures.prepCompanies) }
-                    caseRow("O5 last page (▼ must be dimmed)") { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: mixedEntry, familyOverride: $0, pageOverride: 999, filterOverride: .some(nil), prepCompaniesOverride: TestFixtures.prepCompanies) }
+                    caseRow("O5 page 2") { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: mixedEntry, familyOverride: $0, pageOverride: 1, filterOverride: .some(nil)) }
+                    caseRow("O5 last page (▼ must be dimmed)") { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: mixedEntry, familyOverride: $0, pageOverride: 999, filterOverride: .some(nil)) }
                     ForEach(ItemKind.roleKinds) { k in
-                        caseRow("O19 filtered to \(k.rawValue) (small: the filter capsule must fit beside ▲▼ and ☆)") { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: everyEntry, familyOverride: $0, filterOverride: .some(k), prepCompaniesOverride: TestFixtures.prepCompanies) }
+                        caseRow("O19 filtered to \(k.rawValue) (small: the filter capsule must fit beside ▲▼ and ☆)") { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: everyEntry, familyOverride: $0, filterOverride: .some(k)) }
                     }
                     caseRow("O5 Star on (shows only roles starred in the app; else 'No starred roles')") {
-                        OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: mixedEntry, familyOverride: $0, filterOverride: .some(nil), starredOnlyOverride: true, prepCompaniesOverride: TestFixtures.prepCompanies)
+                        OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: mixedEntry, familyOverride: $0, filterOverride: .some(nil), starredOnlyOverride: true)
                     }
                     caseRow("O5 with keyword filter \"quant\" (only Quant rows)") {
                         let r = parseOpenings(Data(TestFixtures.openings[4].1.utf8), keyword: "quant", now: .now)
                         OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: OpeningsEntry(date: .now, openings: r.openings, message: r.message),
-                                     familyOverride: $0, filterOverride: .some(nil), prepCompaniesOverride: TestFixtures.prepCompanies)
+                                     familyOverride: $0, filterOverride: .some(nil))
                     }
                     let springOnly = parseOpenings(Data(TestFixtures.openings[7].1.utf8), keyword: nil, now: .now)
                     caseRow("O8 filtered to Quant (expect empty message)") {
                         OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: OpeningsEntry(date: .now, openings: springOnly.openings, message: nil),
-                                     familyOverride: $0, filterOverride: .some(.quant), prepCompaniesOverride: TestFixtures.prepCompanies)
+                                     familyOverride: $0, filterOverride: .some(.quant))
                     }
                     caseRow("No feed URL set") {
-                        OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: OpeningsEntry(date: .now, openings: [], message: noURLMessage("openings feed URL")),
+                        OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: OpeningsEntry(date: .now, openings: [], message: noFeedMessage),
                                      familyOverride: $0)
                     }
 
@@ -297,7 +311,7 @@ struct WidgetGallery: View {
                         DeadlinesView(entry: DeadlinesEntry(date: .now, events: all.events, message: nil), familyOverride: $0)
                     }
                     caseRow("No calendar link set") {
-                        DeadlinesView(entry: DeadlinesEntry(date: .now, events: [], message: noURLMessage("Moodle or Canvas calendar link")), familyOverride: $0)
+                        DeadlinesView(entry: DeadlinesEntry(date: .now, events: [], message: noCalendarMessage), familyOverride: $0)
                     }
 
                     header("Canvas deadlines")
@@ -313,15 +327,6 @@ struct WidgetGallery: View {
         }
         .frame(minWidth: 1000, minHeight: 700)
         .background(.background)   // solid, so the window behind doesn't show through the previews
-    }
-
-    private func noURLMessage(_ what: String) -> String {
-        // Same wording the loaders use when no URL is set.
-        #if os(macOS)
-        "Right-click the widget, choose Edit Widget, and paste your \(what)."
-        #else
-        "Long-press the widget, choose Edit Widget, and paste your \(what)."
-        #endif
     }
 
     private func header(_ title: String) -> some View {

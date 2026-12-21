@@ -20,21 +20,24 @@ Builds `openings.json` for the Mercury app and uploads it to a GitHub gist every
 ]
 ```
 
-`firm` and `role` are required. Dates are `yyyy-mm-dd`. Mercury puts each role in a group by the words in `type`
-(checked top to bottom; the first group that matches wins), and only shows the groups a student has switched on in Settings:
+`firm` and `role` are required; an entry without them, or with a date that isn't `yyyy-mm-dd`, is skipped (the rest
+still load). `"closes": ""` means rolling. Mercury puts each role in a group by the words in its `role` title, or in
+`type` when the title matches no group (checked top to bottom; the first group that matches wins), and only shows the
+groups a student has switched on in Settings:
 
 | Group in Mercury | Put one of these words in `type` |
 |---|---|
 | Spring weeks | spring (not "Spring Boot"), or insight + day / week / programme / event |
 | Quant | quant, quantitative, trading, trader |
-| Law | law, legal, solicitor, barrister, pupillage, paralegal, compliance, vacation, "training contract" |
+| Law | law, legal, solicitor, barrister, pupillage, paralegal, compliance, "training contract" (and, last of all, vacation) |
+| Consulting | consulting, consultancy, consultant |
 | Software | software, swe, developer, technology, tech, cyber, cybersecurity, devops, frontend, backend, web, computing, computer |
 | AI/ML | ai, ml, data, artificial, "machine learning" |
 | Hardware | hardware, electronics, electrical, embedded, fpga, asic |
 | Product | product |
 | Marketing & Business | marketing, advertising, brand, relations, pr (and below: business, sales, communications, comms, hr, operations, resources) |
 | Policy & Government | policy, government, parliament, parliamentary, politics, political, "civil service", "public sector", "public affairs" |
-| Consulting | consulting, consultancy, consultant, strategy |
+| Consulting | strategy |
 | Banking & Finance | banking, bank, finance, financial, investment, markets, accounting, accountancy, accountant, audit, insurance, actuarial, asset, wealth, equity, hedge, tax, economics |
 | Charity | charity, charities, nonprofit, ngo, volunteering, humanitarian, "non profit", "not for profit" |
 | Media & Arts | media, arts, art, journalism, publishing, editorial, film, tv, television, theatre, music, museum |

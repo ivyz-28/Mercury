@@ -18,6 +18,23 @@ enum SharedStore {
         return "M5ZGJBU6CS.moodledeadlines"   // unsigned builds and previews
     }()
 
+    /// Keys of the course calendar links and the openings feed link, set in the app's Settings.
+    /// Kept here so a widget left blank uses them without pasting them again.
+    static let calendarKey = "moodleURL", feedKey = "feedURL"
+
+    /// The widget's own link if it has one, else the app's.
+    static func link(_ own: String?, or key: String) -> String? {
+        let own = own?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return own.isEmpty ? defaults.string(forKey: key) : own
+    }
+
+    /// One-time move of the links from the app's own settings (where the widgets can't read them).
+    static func moveLinksToGroup() {
+        for key in [calendarKey, feedKey] where defaults.string(forKey: key) == nil && defaults !== UserDefaults.standard {
+            if let old = UserDefaults.standard.string(forKey: key) { defaults.set(old, forKey: key) }
+        }
+    }
+
     static var defaults: UserDefaults {
         #if os(macOS)
         UserDefaults(suiteName: groupID) ?? .standard
@@ -36,6 +53,25 @@ struct AppliedRole: Codable, Identifiable {
     let kind: String        // ItemKind raw value
     var location: String? = nil
     let appliedOn: Date
+    // Optional, so applications saved before stages existed still load (as "Applied", no notes).
+    var stage: Stage? = nil
+    var notes: String? = nil
+
+    /// Where an application has got to.
+    enum Stage: String, Codable, CaseIterable, Identifiable {
+        case applied = "Applied", onlineTest = "Online test", interview = "Interview", offer = "Offer"
+        var id: String { rawValue }
+        var icon: String {
+            switch self {
+            case .applied: "paperplane.fill"
+            case .onlineTest: "doc.text.magnifyingglass"
+            case .interview: "person.2.fill"
+            case .offer: "star.circle.fill"
+            }
+        }
+    }
+
+    var currentStage: Stage { stage ?? .applied }
 }
 
 /// Your starred, hidden and applied roles, saved on this device in the shared store so the widgets follow them.
@@ -59,6 +95,32 @@ final class RoleStore {
         hidden = Self.load(Set<String>.self, "roles.hidden", defaults) ?? []
         applied = Self.load([String: AppliedRole].self, "roles.applied", defaults) ?? [:]
         submitted = Self.load(Set<String>.self, "moodle.submitted", defaults) ?? []
+        // Build 34: coursework IDs dropped the "|<start time>" suffix (they're the calendar's UID now).
+        // Keep the old ID too: recurring events still use it.
+        if !defaults.bool(forKey: "ids.v2") {
+            let stripped = submitted.compactMap { id in id.lastIndex(of: "|").map { String(id[..<$0]) } }
+            if !stripped.isEmpty { submitted.formUnion(stripped); save(submitted, "moodle.submitted") }
+            defaults.set(true, forKey: "ids.v2")
+        }
+    }
+
+    /// Build 34: role IDs no longer include the closing date. Moves stars, hides and applied ticks saved under a
+    /// role's old ID onto its new one. Needs the feed, so the app calls it after each load.
+    func migrate(_ openings: [Opening]) {
+        var changed = false
+        for o in openings where o.legacyID != o.id {
+            if starred.remove(o.legacyID) != nil { starred.insert(o.id); changed = true }
+            if hidden.remove(o.legacyID) != nil { hidden.insert(o.id); changed = true }
+            if let a = applied.removeValue(forKey: o.legacyID) {
+                applied[o.id] = AppliedRole(id: o.id, firm: a.firm, role: a.role, kind: a.kind, location: a.location,
+                                            appliedOn: a.appliedOn, stage: a.stage, notes: a.notes)
+                changed = true
+            }
+        }
+        guard changed else { return }
+        save(starred, "roles.starred")
+        save(hidden, "roles.hidden")
+        save(applied, "roles.applied")
     }
 
     func toggleStar(_ id: String) {
@@ -81,6 +143,16 @@ final class RoleStore {
     func toggleSubmitted(_ id: String) {
         if submitted.remove(id) == nil { submitted.insert(id) }
         save(submitted, "moodle.submitted")
+    }
+
+    func setStage(_ id: String, _ stage: AppliedRole.Stage) {
+        applied[id]?.stage = stage
+        save(applied, "roles.applied")
+    }
+
+    func setNotes(_ id: String, _ notes: String) {
+        applied[id]?.notes = notes.isEmpty ? nil : notes
+        save(applied, "roles.applied")
     }
 
     /// Un-apply a role that may no longer be in the feed.

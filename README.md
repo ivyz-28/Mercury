@@ -19,11 +19,14 @@ A free Mac app for students. Works with Moodle and Canvas.</p>
   media, marketing).
 - **Search** by company, role, city or course.
 - **Track your progress.** Star roles, hide ones you don't want, mark applications as sent and
-  tick off assignments once submitted.
+  tick off assignments once submitted. Move each application through **Applied → Online test →
+  Interview → Offer**, with your own notes.
+- **Reminders.** Get a notification an hour, three hours or a day before coursework is due
+  (Settings → Coursework reminders).
 - **Get ready for interviews.** Click a company's name to open its application page, its
   online-assessment questions or its interview questions.
 
-![Searching for a company and opening its menu: apply, OA questions, interview questions](docs/screenshots/search-menu.jpg)
+![Searching for a company and opening its menu: apply, online test questions, interview questions](docs/screenshots/search-menu.jpg)
 
 ## Install
 
@@ -39,23 +42,34 @@ apps. It takes about 15 minutes, plus Xcode's download.
 3. **Open it.** In the unzipped folder, double-click **`MoodleDeadlines.xcodeproj`**.
 4. **Sign in.** In Xcode's menu bar, choose **Xcode → Settings → Accounts**, click **+**, choose
    **Apple ID** and sign in. This is free.
-5. **Put your name on it.** Apple needs each copy of an app to have an owner.
-   1. In the left sidebar, click the blue **MoodleDeadlines** icon at the very top.
-   2. Under **Targets**, click **MoodleDeadlines**, then the **Signing & Capabilities** tab. Set
-      **Team** to your name (*Personal Team*) and **Bundle Identifier** to
-      `com.yourname.mercury`, using your own name.
-   3. Click **MoodleWidgetExtension** and do the same, with the Bundle Identifier
-      `com.yourname.mercury.widget`.
+5. **Give your copy its own name.** Apple won't let two people's copies share a name, so you
+   give yours one made from your own name. You do this twice: once for the app, once for its widgets.
+   1. In the column on the left of Xcode, click the blue **MoodleDeadlines** icon at the very top.
+      A settings page opens in the middle.
+   2. On that page, find the list headed **TARGETS** and click **MoodleDeadlines** in it. Then
+      click **Signing & Capabilities** along the top of the page.
+   3. Click the **Team** menu and choose your name (it says *Personal Team* after it).
+   4. Click in the **Bundle Identifier** box, delete what's there and type `com.` then your name,
+      then `.mercury`, with no spaces or capitals. For example: `com.alexsmith.mercury`.
+   5. Now click **MoodleWidgetExtension** in the **TARGETS** list and do steps 3 and 4 again, typing
+      the same name with `.widget` on the end. For example: `com.alexsmith.mercury.widget`.
+
+   If a red message says the name *is not available*, someone already has it: add a number,
+   such as `com.alexsmith2.mercury` (and `com.alexsmith2.mercury.widget`).
 6. **Run it.** At the top of Xcode, check it says **MoodleDeadlines** and **My Mac**, then click
-   **▶**. If your Mac asks for a password, enter your Mac login password and click
-   **Always Allow**. Mercury opens.
+   the **▶** button. Mercury opens.
+
+   The first time, your Mac may show a box saying *codesign wants to access key…* This is Xcode
+   asking to use the Apple ID you added in step 4 to sign your copy. Type the password you use to
+   unlock your Mac (not your Apple ID password) and click **Always Allow**, so it doesn't ask
+   again every time.
 
 **Keep it in Applications:** in Xcode's left sidebar, open **Products**, right-click
 **Mercury.app**, choose **Show in Finder**, and drag it into your Applications folder.
 
 ## Set up
 
-Click the **gear** button in Mercury. Everything below happens there.
+Click **Settings** (top right of Mercury's window). Everything below happens there.
 
 ### 1. Add your coursework
 
@@ -72,7 +86,7 @@ Your assignments appear straight away.
 
 ### 2. Add internships
 
-Paste this link under **Openings feed URL**:
+Paste this link under **Internships list link**:
 
 ```
 https://gist.githubusercontent.com/ivyz-28/06afb29c2b3cfa2a44dde83d4b20d014/raw/openings.json
@@ -91,13 +105,14 @@ ticks a whole group. Roles you've applied for always stay under **Applied**, wha
 ## Widgets
 
 Right-click your desktop, choose **Edit Widgets**, search for **Mercury**, and drag the widgets
-out. Then right-click each one, choose **Edit Widget**, and paste the same link as in Settings.
+out. They use the calendar links and the internships list link you pasted in Mercury's **Settings**,
+so there's nothing else to set up. (To show a different calendar or list in one widget, right-click it,
+choose **Edit Widget**, and paste that link.)
 
 - **Internship openings** shows roles from the **last 7 days**, newest first. A green **NEW**
   badge marks anything posted today or yesterday. It follows your role types and leaves out
   roles you've hidden or applied for.
-- **Deadlines** shows your next Moodle and Canvas due dates. Paste several calendar links
-  separated by spaces. Submitted assignments drop off.
+- **Deadlines** shows your next Moodle and Canvas due dates. Submitted assignments drop off.
 
 Both come in three sizes, with buttons to scroll, filter by type and show starred roles only.
 
@@ -113,9 +128,10 @@ Both come in three sizes, with buttons to scroll, filter by type and show starre
 | The widgets aren't in the widget list | Quit Mercury, run `killall chronod` in Terminal, and open Mercury again. |
 | *Moodle (or Canvas) didn't return a calendar* | The link expired or was cut off. Copy it again and paste it in Settings. |
 | *One calendar link isn't a web address* | Each link must be complete and start with `https://`. |
-| *The feed URL didn't return data* | Open the link in your browser to check it works. |
+| *The internships list link didn't work* | Copy the link from [Add internships](#2-add-internships) again and paste it in Settings. |
+| *Last updated 3 hours ago* | Mercury couldn't go online, so it's showing the last copy it saved. It updates once you're back online. |
 | A role type is empty, or a starred role is missing | Check that its type is ticked in Settings. Some types only fill up if your list has them. |
-| The widget says *No roles posted this week* | It only shows the last 7 days. Older roles are still in the app. |
+| The widget says *No roles posted this week* | It only shows the last 7 days (starred roles always show). Older roles are still in the app. |
 
 ## Advanced
 
@@ -173,7 +189,7 @@ widgets needs Apple's paid developer programme.
 
 ## Credits
 
-- OA questions: [kevin-2023-code/Tech-OA-Questions](https://github.com/kevin-2023-code/Tech-OA-Questions)
+- Online test (OA) questions: [kevin-2023-code/Tech-OA-Questions](https://github.com/kevin-2023-code/Tech-OA-Questions)
 - Interview questions: [snehasishroy/leetcode-companywise-interview-questions](https://github.com/snehasishroy/leetcode-companywise-interview-questions)
 - Internship listings: [SimplifyJobs](https://github.com/SimplifyJobs) and [Reed](https://www.reed.co.uk)
 
