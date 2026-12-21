@@ -22,7 +22,7 @@ enum SharedStore {
         #if os(macOS)
         UserDefaults(suiteName: groupID) ?? .standard
         #else
-        // shortcut: iPhone App Groups need a paid developer account; until then iPhone widgets ignore stars/hides.
+        // shortcut: iPhone App Groups need a paid developer account; until then iPhone widgets ignore stars, hides and the chosen role types.
         .standard
         #endif
     }

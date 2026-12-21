@@ -2,126 +2,129 @@
 
 <h1 align="center">Mercury</h1>
 
-**Your Moodle and Canvas deadlines and open internships on one calendar, with desktop widgets.**
+<p align="center"><b>Your coursework deadlines and open internships on one calendar, with desktop widgets.</b><br>
+A free Mac app for students. Works with Moodle and Canvas.</p>
 
-Mercury is a free Mac app for students. It shows every Moodle or Canvas assignment and every open
-internship or spring week in one colour-coded list, pins anything due in the next 72 hours
-to the top, and keeps two widgets on your desktop up to date.
+![Mercury showing urgent Moodle and Canvas deadlines next to internships](docs/screenshots/app-dark.jpg)
 
-![Mercury showing urgent Moodle deadlines and internships](docs/screenshots/app-dark.jpg)
+**Contents:** [What it does](#what-it-does) · [Install](#install) · [Set up](#set-up) ·
+[Widgets](#widgets) · [Problems?](#if-something-goes-wrong) · [Advanced](#advanced)
 
-## What you can do
+## What it does
 
-- **See everything due**, colour-coded: coursework (Moodle and Canvas), spring weeks, quant,
-  software, AI/ML.
-  Click a colour under the calendar to show only that type.
-- **Never miss a deadline:** anything due in under 72 hours is pinned to the top as Urgent.
-- **Track applications:** star roles, hide ones you don't want, and tick them off as applied.
-- **Tick off assignments** when you've submitted them.
-- **Click a company's name** to open its application page, its online-assessment (OA)
-  questions or its interview questions.
-- **Light or dark mode**, set in Settings.
+- **Everything due, in one place.** Moodle and Canvas assignments sit next to internships and
+  spring weeks, each colour-coded. Anything due in the next 72 hours is pinned to the top.
+- **Only the roles you care about.** Pick from STEM fields (quant, software, AI/ML, hardware,
+  engineering, research and more) and non-STEM ones (finance, consulting, law, policy, charity,
+  media, marketing).
+- **Search** by company, role, city or course.
+- **Track your progress.** Star roles, hide ones you don't want, mark applications as sent and
+  tick off assignments once submitted.
+- **Get ready for interviews.** Click a company's name to open its application page, its
+  online-assessment questions or its interview questions.
 
-![Clicking a company name: apply, OA questions, interview questions](docs/screenshots/company-menu.jpg)
-
-### Desktop widgets
-
-Two widgets, each in small, medium and large. They hide roles you've hidden or applied for,
-and have buttons to scroll, filter by type and show only starred roles.
-
-![Internship openings widget](docs/screenshots/widget-internships.jpg)
-![Deadlines widget](docs/screenshots/widget-moodle.jpg)
+![Searching for a company and opening its menu: apply, OA questions, interview questions](docs/screenshots/search-menu.jpg)
 
 ## Install
 
-Mercury isn't on the App Store, so you build it on your Mac with Xcode, Apple's free app
-for making apps. It takes about 15 minutes, plus the time Xcode takes to download.
+Mercury isn't on the App Store, so you build it once with **Xcode**, Apple's free app for making
+apps. It takes about 15 minutes, plus Xcode's download.
 
-**You need:** a Mac running macOS 14 (Sonoma) or later, and an Apple ID.
+**You need:** a Mac with macOS 14 (Sonoma) or later, and an Apple ID.
 
-### 1. Install Xcode
+1. **Get Xcode.** Open the **App Store**, search for **Xcode** and click **Get**. When it has
+   downloaded, open it once and let it install its extras.
+2. **Download Mercury.** On this page, click the green **Code** button, then **Download ZIP**,
+   and double-click the ZIP in your Downloads folder to unzip it.
+3. **Open it.** In the unzipped folder, double-click **`MoodleDeadlines.xcodeproj`**.
+4. **Sign in.** In Xcode's menu bar, choose **Xcode → Settings → Accounts**, click **+**, choose
+   **Apple ID** and sign in. This is free.
+5. **Put your name on it.** Apple needs each copy of an app to have an owner.
+   1. In the left sidebar, click the blue **MoodleDeadlines** icon at the very top.
+   2. Under **Targets**, click **MoodleDeadlines**, then the **Signing & Capabilities** tab. Set
+      **Team** to your name (*Personal Team*) and **Bundle Identifier** to
+      `com.yourname.mercury`, using your own name.
+   3. Click **MoodleWidgetExtension** and do the same, with the Bundle Identifier
+      `com.yourname.mercury.widget`.
+6. **Run it.** At the top of Xcode, check it says **MoodleDeadlines** and **My Mac**, then click
+   **▶**. If your Mac asks for a password, enter your Mac login password and click
+   **Always Allow**. Mercury opens.
 
-Open the **App Store**, search for **Xcode** and click **Get**. It's a large download, so
-this can take a while. Open Xcode once when it's finished and let it install its extras.
-
-### 2. Download Mercury
-
-On this page, click the green **Code** button, then **Download ZIP**. Open your Downloads
-folder and double-click the ZIP to unzip it.
-
-### 3. Open it in Xcode
-
-In the unzipped folder, double-click **`MoodleDeadlines.xcodeproj`**. Xcode opens the project.
-
-### 4. Sign in with your Apple ID
-
-In Xcode's menu bar, choose **Xcode → Settings → Accounts**, click **+**, choose
-**Apple ID** and sign in. This is free and doesn't need a paid developer account.
-
-### 5. Make the app yours
-
-Apple needs each copy of an app to have its owner's name on it. In Xcode:
-
-1. In the left sidebar, click the blue **MoodleDeadlines** icon at the very top.
-2. Under **Targets**, click **MoodleDeadlines**, then the **Signing & Capabilities** tab.
-    - **Team:** choose your name (it will say *Personal Team*).
-    - **Bundle Identifier:** change it to `com.yourname.mercury`, using your own name.
-3. Click the **MoodleWidgetExtension** target and do the same.
-    - **Team:** your name again.
-    - **Bundle Identifier:** `com.yourname.mercury.widget` (the same as above plus `.widget`).
-
-### 6. Run it
-
-At the top of Xcode, make sure it says **MoodleDeadlines** and **My Mac**, then click the
-**▶ Run** button. If your Mac asks for your password, enter your Mac login password and
-click **Always Allow**. Mercury opens.
-
-**To keep Mercury in your Applications folder:** in Xcode's left sidebar, open **Products**,
-right-click **Mercury.app**, choose **Show in Finder**, and drag it into Applications.
+**Keep it in Applications:** in Xcode's left sidebar, open **Products**, right-click
+**Mercury.app**, choose **Show in Finder**, and drag it into your Applications folder.
 
 ## Set up
 
-### Add your coursework (Moodle, Canvas or both)
+Click the **gear** button in Mercury. Everything below happens there.
 
-First copy your calendar link:
+### 1. Add your coursework
 
-- **Moodle:** open **Calendar**, then **Export calendar** at the bottom of the page. Choose
-  **All courses** and a time range, click **Get calendar URL**, and copy the link.
-- **Canvas:** open **Calendar**, click **Calendar Feed** on the right, and copy the link.
+Copy your calendar link from Moodle, Canvas or both:
 
-Then in Mercury, click the **gear** button, paste the link under **Course calendar links**,
-and click **Done**. To add more than one, put each link on its own line.
+- **Moodle:** **Calendar** → **Export calendar** (bottom of the page) → choose **All courses** →
+  **Get calendar URL**, then copy the link.
+- **Canvas:** **Calendar** → **Calendar Feed** (on the right), then copy the link.
 
-Keep these links private: anyone who has one can see your calendar.
+Paste it under **Course calendar links**. For more than one, put each on its own line.
+Your assignments appear straight away.
 
-### Add internships
+> **Keep these links private.** Anyone who has one can see your calendar.
 
-Under **Openings feed URL** in Settings, paste a link to a list of roles. See
-[The openings list](#the-openings-list) below for how to make one.
+### 2. Add internships
 
-### Add the widgets
+Paste this link under **Openings feed URL**:
 
-Right-click your desktop, choose **Edit Widgets**, search for **Mercury**, and drag the
-widgets onto your desktop. Then right-click each widget, choose **Edit Widget**, and paste
-the same link you used in Settings. For the **Deadlines** widget you can paste several
-calendar links, separated by spaces.
+```
+https://gist.githubusercontent.com/ivyz-28/06afb29c2b3cfa2a44dde83d4b20d014/raw/openings.json
+```
+
+It's a shared list of open UK internships and spring weeks that updates itself every 6 hours.
+To use your own list instead, see [Your own list of roles](#your-own-list-of-roles).
+
+### 3. Choose your role types
+
+Under **Roles to show**, **STEM** and **Non-STEM**, tick the types you want. **All** / **None**
+ticks a whole group. Roles you've applied for always stay under **Applied**, whatever you tick.
+
+<img src="docs/screenshots/settings-roles.jpg" alt="Settings: choosing which role types to show, STEM and non-STEM" width="438">
+
+## Widgets
+
+Right-click your desktop, choose **Edit Widgets**, search for **Mercury**, and drag the widgets
+out. Then right-click each one, choose **Edit Widget**, and paste the same link as in Settings.
+
+- **Internship openings** shows roles from the **last 7 days**, newest first. A green **NEW**
+  badge marks anything posted today or yesterday. It follows your role types and leaves out
+  roles you've hidden or applied for.
+- **Deadlines** shows your next Moodle and Canvas due dates. Paste several calendar links
+  separated by spaces. Submitted assignments drop off.
+
+Both come in three sizes, with buttons to scroll, filter by type and show starred roles only.
+
+![Internship openings widget with one role of each type and NEW badges](docs/screenshots/widget-internships.jpg)
+![Deadlines widget showing Canvas assignments](docs/screenshots/widget-deadlines.jpg)
 
 ## If something goes wrong
 
-| Problem | Fix |
+| What you see | What to do |
 |---|---|
-| Xcode says *Signing requires a development team* | Do step 5: choose your team for **both** targets. |
-| Xcode says the bundle identifier *is not available* | Pick a different one, such as `com.yourname2.mercury`. |
-| The widgets aren't in the widget list | Quit Mercury, then run `killall chronod` in Terminal and open Mercury again. |
+| Xcode: *Signing requires a development team* | Do install step 5 for **both** targets. |
+| Xcode: the bundle identifier *is not available* | Choose another, such as `com.yourname2.mercury`. |
+| The widgets aren't in the widget list | Quit Mercury, run `killall chronod` in Terminal, and open Mercury again. |
+| *Moodle (or Canvas) didn't return a calendar* | The link expired or was cut off. Copy it again and paste it in Settings. |
+| *One calendar link isn't a web address* | Each link must be complete and start with `https://`. |
 | *The feed URL didn't return data* | Open the link in your browser to check it works. |
-| *Moodle didn't return a calendar* or *Canvas didn't return a calendar* | The link has expired or was copied wrongly. Copy it again from Moodle or Canvas and paste it in Settings. |
-| *One calendar link isn't a web address* | Each link must be a whole web address, starting with `https://`. Check for missing or extra characters. |
+| A role type is empty, or a starred role is missing | Check that its type is ticked in Settings. Some types only fill up if your list has them. |
+| The widget says *No roles posted this week* | It only shows the last 7 days. Older roles are still in the app. |
 
-## The openings list
+## Advanced
 
-Mercury reads a simple online list of roles in JSON format. The easiest place to keep one
-is a free [GitHub gist](https://gist.github.com): use its **Raw** link, and delete the long
-code between `/raw/` and the file name so the link always shows the newest version.
+### Your own list of roles
+
+Mercury reads a short online list of roles. The simplest home for one is a free
+[GitHub gist](https://gist.github.com): add a file called `openings.json` like this, then use
+the gist's **Raw** link, with the long code between `/raw/` and the file name removed so it
+always shows the newest version.
 
 ```json
 [
@@ -131,23 +134,47 @@ code between `/raw/` and the file name so the link always shows the newest versi
 ]
 ```
 
-Only `firm` and `role` are required. `type` sets the colour, dates are written
-`yyyy-mm-dd`, and `url` becomes the **Apply** link. Roles disappear after their closing date.
+| Field | What it does |
+|---|---|
+| `firm`, `role` | Required. |
+| `type` | Picks the role's group and colour from its words: `"Law vacation scheme"` is Law, `"Investment banking spring week"` is a spring week, anything unrecognised is Other roles. [Full word list](internship-feed/README.md). |
+| `closes` | Closing date, `yyyy-mm-dd`. The role disappears after it. |
+| `posted` | Posting date, `yyyy-mm-dd`. Used for the widget's last 7 days and NEW badge. |
+| `location`, `url` | Shown next to the company; `url` becomes the **Apply** link. |
 
-## How it works
+### Fill the list automatically
+
+The [`internship-feed`](internship-feed) folder has a script that rebuilds your list every
+6 hours on GitHub, for free. It combines tech internships from
+[SimplifyJobs](https://github.com/SimplifyJobs), roles in every other field from
+[Reed](https://www.reed.co.uk) (optional), and any roles you add by hand in `manual.json`.
+
+1. Make a **private** GitHub repository and upload the folder's files. Put `update-feed.yml` in
+   `.github/workflows/`.
+2. Make a gist with an `openings.json` file, and a GitHub token with only the **gist** permission.
+3. In the repository's **Settings → Secrets and variables → Actions**, add the secrets `GIST_ID`
+   (the code in the gist's address) and `GIST_TOKEN`. For other fields, also add
+   `REED_API_KEY` from [reed.co.uk/developers/jobseeker](https://www.reed.co.uk/developers/jobseeker).
+4. Optionally add a **variable** called `LOCATIONS`, e.g. `London, Cambridge, UK`. The default is
+   the whole UK.
+5. Open **Actions → Update internship feed → Run workflow**. After that it runs by itself.
+
+Keep the token and key in the repository's secrets only, never in a file.
+
+### How it works
 
 Mercury is written in Swift with SwiftUI and WidgetKit. It downloads your Moodle and Canvas
-calendars (`.ics` files) and the openings list straight from your Mac, with no server or account.
-Your starred, hidden and applied roles are stored in a shared App Group so the widgets can
-follow them. Company links come from matching firm names against two public GitHub repos.
+calendars (`.ics` files) and the openings list directly, with no server or account. Your stars,
+hidden and applied roles and chosen role types are shared with the widgets through an App Group.
+Interview links come from matching company names against two public GitHub lists.
 
-It also builds for iPhone (iOS 17 or later), but sharing starred and applied roles with iPhone
+It also builds for iPhone (iOS 17 or later). Sharing your stars and role types with iPhone
 widgets needs Apple's paid developer programme.
 
 ## Credits
 
 - OA questions: [kevin-2023-code/Tech-OA-Questions](https://github.com/kevin-2023-code/Tech-OA-Questions)
 - Interview questions: [snehasishroy/leetcode-companywise-interview-questions](https://github.com/snehasishroy/leetcode-companywise-interview-questions)
-- Internship listings: [SimplifyJobs](https://github.com/SimplifyJobs)
+- Internship listings: [SimplifyJobs](https://github.com/SimplifyJobs) and [Reed](https://www.reed.co.uk)
 
-Mercury isn't affiliated with the University of Cambridge, Moodle or Canvas.
+Mercury isn't affiliated with the University of Cambridge, Moodle, Canvas or Reed.

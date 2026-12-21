@@ -1,0 +1,20 @@
+name: Update internship feed
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"   # every 6 hours (UTC)
+  workflow_dispatch:          # adds a "Run workflow" button for manual runs
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 update_feed.py --self-test
+      - run: python3 update_feed.py
+        env:
+          GIST_ID: ${{ secrets.GIST_ID }}
+          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
+          LOCATIONS: ${{ vars.LOCATIONS }}   # optional repo variable, e.g. "London, Cambridge, UK"
+          REED_API_KEY: ${{ secrets.REED_API_KEY }}   # optional: key from reed.co.uk/developers/jobseeker
+                                                      # (roles in engineering, law, finance, policy and more)

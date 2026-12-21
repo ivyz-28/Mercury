@@ -1,4 +1,5 @@
 import SwiftUI
+import WidgetKit
 
 /// One row in the app: a Moodle or Canvas deadline or an internship / spring week, coloured by kind.
 struct Item: Identifiable {
@@ -36,6 +37,8 @@ private let smallFont = Font.system(size: 11, weight: .medium)
 struct ContentView: View {
     @AppStorage("moodleURL") private var moodleURL = ""   // all course calendar links, one per line (key kept from v1)
     @AppStorage("feedURL") private var feedURL = ""
+    @AppStorage(Interests.key, store: SharedStore.defaults) private var interestsRaw = Interests.defaultRaw
+    @State private var search = ""
 
     @State private var store = RoleStore()
     @State private var deadlines: [Deadline] = []
@@ -72,6 +75,7 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width = $0 }
             .navigationTitle("Mercury")
+            .searchable(text: $search, prompt: "Search roles and coursework")
             .toolbar {
                 ToolbarItem { FilterMenu(filter: $filter, kinds: legendKinds, names: legendNames) }
                 ToolbarItem {
@@ -90,7 +94,8 @@ struct ContentView: View {
                 }
                 #endif
             }
-            .sheet(isPresented: $showSettings) { SettingsView(moodleURL: $moodleURL, feedURL: $feedURL) }
+            .sheet(isPresented: $showSettings) { SettingsView(moodleURL: $moodleURL, feedURL: $feedURL, interestsRaw: $interestsRaw) }
+            .onChange(of: interestsRaw) { WidgetCenter.shared.reloadAllTimelines() }   // widgets follow the role types too
             #if DEBUG
             .sheet(isPresented: $showGallery) { WidgetGallery() }
             .task(id: "\(moodleURL)\n\(feedURL)\n\(useTestData)") { await reloadSoon() }
@@ -141,7 +146,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: roomy ? 22 : 14) {
                     calendar(cellHeight: max(40, column / 7 * 0.82), large: column > 420)
                     Legend(filter: $filter, kinds: legendKinds, names: legendNames)
-                    SummaryCards(items: openItems, store: store, large: roomy)
+                    SummaryCards(items: openItems, store: store, starredCount: count(.starred), large: roomy)
                 }
             }
             .frame(width: column)
@@ -166,7 +171,8 @@ struct ContentView: View {
 
     private func list<Top: View>(top: Top) -> some View {
         ItemList(items: visible, tab: tab, selectedDay: $selectedDay, problems: problems, filter: filter,
-                 filterName: filter.map { legendNames[$0] ?? $0.rawValue }, top: top)
+                 filterName: filter.map { legendNames[$0] ?? $0.rawValue }, search: search,
+                 noInterests: Interests.decode(interestsRaw).isEmpty, top: top)
     }
 
     // MARK: Items per tab
@@ -175,7 +181,13 @@ struct ContentView: View {
         deadlines.map {
             Item(id: "m-\($0.id)", kind: $0.site.kind, title: $0.displayTitle, detail: $0.course, date: $0.date,
                  dateOnly: $0.allDay, note: nil, deadline: $0)
-        } + openings.map(item)
+        } + shownOpenings.map(item)
+    }
+
+    /// Roles of the types chosen in Settings (Applied still lists everything, so no application is lost).
+    private var shownOpenings: [Opening] {
+        let interests = Interests.decode(interestsRaw)
+        return openings.filter { interests.contains($0.kind) }
     }
 
     private func item(_ o: Opening) -> Item {
@@ -195,9 +207,9 @@ struct ContentView: View {
         case .open:
             return openItems
         case .starred:
-            return openings.filter { store.starred.contains($0.id) && !store.hidden.contains($0.id) }.map(item)
+            return shownOpenings.filter { store.starred.contains($0.id) && !store.hidden.contains($0.id) }.map(item)
         case .hidden:
-            return openings.filter { store.hidden.contains($0.id) }.map(item)
+            return shownOpenings.filter { store.hidden.contains($0.id) }.map(item)
         case .applied:
             // From the saved snapshots, newest first, so roles stay listed after they leave the feed.
             return store.applied.values.sorted { $0.appliedOn > $1.appliedOn }.map { a in
@@ -213,7 +225,19 @@ struct ContentView: View {
         }
     }
 
-    private func count(_ t: Tab) -> Int { items(for: t).filter { matches($0.kind) }.count }
+    private func count(_ t: Tab) -> Int { items(for: t).filter { matches($0.kind) && matchesSearch($0) }.count }
+
+    /// Every word typed must appear somewhere in the row (name, role, course, place, type or note).
+    private func matchesSearch(_ i: Item) -> Bool {
+        let words = search.split(whereSeparator: \.isWhitespace)
+        guard !words.isEmpty else { return true }
+        let text = [i.title, i.detail, i.location, i.kind.rawValue, i.note, i.opening?.type,
+                    i.kind.isCoursework ? "Coursework" : nil].compactMap { $0 }.joined(separator: " ")
+        // Match the start of words, so "ai" finds AI roles but not "trainee", and "lon" finds London.
+        let fold = { (s: Substring) in s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
+        let tokens = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(fold)
+        return words.allSatisfy { w in let q = fold(w); return tokens.contains { $0.hasPrefix(q) } }
+    }
 
     /// The "Coursework" slot (shown before any calendar loads) covers Moodle and Canvas alike.
     private func matches(_ kind: ItemKind) -> Bool {
@@ -225,11 +249,12 @@ struct ContentView: View {
     /// whichever your links come from.
     private var legendKinds: [ItemKind] {
         let sites = Set(deadlines.map(\.site.kind))
-        return ItemKind.allCases.filter { !$0.isCoursework || (sites.isEmpty ? $0 == .moodle : sites.contains($0)) }
+        let coursework = [ItemKind.moodle, .canvas].filter { sites.isEmpty ? $0 == .moodle : sites.contains($0) }
+        return coursework + ItemKind.roleKinds.filter(Interests.decode(interestsRaw).contains)
     }
     private var legendNames: [ItemKind: String] { deadlines.isEmpty ? [.moodle: "Coursework"] : [:] }
 
-    private var visible: [Item] { items(for: tab).filter { matches($0.kind) } }
+    private var visible: [Item] { items(for: tab).filter { matches($0.kind) && matchesSearch($0) } }
 
     // MARK: Loading
 
@@ -315,15 +340,16 @@ struct MonthCalendar: View {
                 ForEach(Array(weekdaySymbols.enumerated()), id: \.offset) { _, s in
                     Text(s).font(large ? .callout.weight(.medium) : smallFont).foregroundStyle(.secondary)
                 }
+                // Group items by day once, not once per cell (42 cells x every role was slow).
+                let byDay = Dictionary(grouping: items.filter { $0.date != nil }) { cal.startOfDay(for: $0.date!) }
                 ForEach(Array(gridDays.enumerated()), id: \.offset) { _, day in
-                    if let day { dayCell(day) } else { Color.clear.frame(height: cellHeight) }
+                    if let day { dayCell(day, dayItems: byDay[cal.startOfDay(for: day)] ?? []) } else { Color.clear.frame(height: cellHeight) }
                 }
             }
         }
     }
 
-    private func dayCell(_ day: Date) -> some View {
-        let dayItems = items.filter { $0.date.map { cal.isDate($0, inSameDayAs: day) } ?? false }
+    private func dayCell(_ day: Date, dayItems: [Item]) -> some View {
         let kinds = ItemKind.allCases.filter { k in dayItems.contains { $0.kind == k } }
         let selected = selectedDay.map { cal.isDate($0, inSameDayAs: day) } ?? false
         let today = cal.isDateInToday(day)
@@ -408,7 +434,7 @@ struct Legend: View {
             ForEach(kinds) { k in
                 let on = filter == k
                 Button {
-                    withAnimation(.smooth) { filter = on ? nil : k }
+                    filter = on ? nil : k   // not animated: animating a list of hundreds of rows made clicks lag
                 } label: {
                     Label { Text(names[k] ?? k.rawValue) } icon: { Circle().fill(color(k)).frame(width: 8, height: 8) }
                         .fontWeight(on ? .semibold : .regular)
@@ -424,6 +450,7 @@ struct Legend: View {
             }
         }
         .font(smallFont)
+        .animation(.smooth(duration: 0.2), value: filter)   // the highlight still glides; the list below doesn't animate
     }
 
     /// The renamed "Coursework" slot is indigo (like the Coursework card), not Moodle red.
@@ -442,6 +469,7 @@ struct Legend: View {
 struct SummaryCards: View {
     let items: [Item]
     let store: RoleStore
+    var starredCount = 0   // same number as the Starred tab (hidden roles and switched-off types left out)
     var large = false
 
     var body: some View {
@@ -453,7 +481,7 @@ struct SummaryCards: View {
         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
             card("\(dueSoon)", "Coursework due this week", .indigo)
             card("\(closingSoon)", "Roles closing this week", .orange)
-            card("\(store.starred.count)", "Starred", .yellow)
+            card("\(starredCount)", "Starred", .yellow)
             card("\(store.applied.count)", "Applied", .green)
         }
     }
@@ -478,6 +506,8 @@ struct ItemList<Top: View>: View {
     let problems: [String]
     let filter: ItemKind?
     var filterName: String? = nil   // the filter's label as the colour key shows it ("Coursework", "Moodle", …)
+    var search = ""
+    var noInterests = false
     let top: Top
 
     @Environment(RoleStore.self) private var store
@@ -534,9 +564,12 @@ struct ItemList<Top: View>: View {
     }
 
     private var emptyText: String {
+        if !search.trimmingCharacters(in: .whitespaces).isEmpty {
+            return "No matches for \u{201C}\(search.trimmingCharacters(in: .whitespaces))\u{201D}" + (filter == nil ? "." : " in \(filterName ?? filter!.rawValue).")
+        }
         if let filter { return "Nothing in \(filterName ?? filter.rawValue) here." }
         switch tab {
-        case .open: return "Nothing to show yet."
+        case .open: return noInterests ? "No role types chosen. Pick some under Settings → Roles to show." : "Nothing to show yet."
         case .starred: return "No starred roles. Click ☆ on a role to star it."
         case .applied: return "No applications yet. Tick ○ on a role when you've applied."
         case .hidden: return "No hidden roles."
@@ -774,6 +807,7 @@ struct FilterMenu: View {
 struct SettingsView: View {
     @Binding var moodleURL: String
     @Binding var feedURL: String
+    @Binding var interestsRaw: String
     @AppStorage("appearance") private var appearance = "system"
     @Environment(\.dismiss) private var dismiss
 
@@ -797,12 +831,57 @@ struct SettingsView: View {
                 Section {
                     TextField("https://gist.githubusercontent.com/…/raw/openings.json", text: $feedURL)
                 } header: { Text("Openings feed URL") } footer: { Text("The raw URL of your openings.json gist. Add spring weeks to it with \"type\": \"Spring week\".") }
+                Section {
+                    kindToggles([.spring, .other])
+                } header: { Text("Roles to show") } footer: {
+                    Text("Only these types appear in your lists, the colour key and the internships widget. Roles you've applied for always stay under Applied; hidden or starred roles of a type you switch off come back when you switch it on again.")
+                }
+                Section { kindToggles(ItemKind.stem) } header: { allNone("STEM", ItemKind.stem) }
+                Section { kindToggles(ItemKind.nonSTEM) } header: { allNone("Non-STEM", ItemKind.nonSTEM) }
             }
             .formStyle(.grouped)
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.glassButton(prominent: true) } }
         }
-        .frame(minWidth: 460, minHeight: 300)
+        .frame(minWidth: 460, minHeight: 560)
+    }
+
+    private var interests: Set<ItemKind> { Interests.decode(interestsRaw) }
+
+    private func binding(_ k: ItemKind) -> Binding<Bool> {
+        Binding(get: { interests.contains(k) }, set: { on in
+            var s = interests
+            if on { s.insert(k) } else { s.remove(k) }
+            interestsRaw = Interests.encode(s)
+        })
+    }
+
+    /// Two columns of checkboxes, each with its colour dot.
+    private func kindToggles(_ kinds: [ItemKind]) -> some View {
+        LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], spacing: 8) {
+            ForEach(kinds) { k in
+                Toggle(isOn: binding(k)) {
+                    Label { Text(k.rawValue) } icon: { Circle().fill(k.color).frame(width: 8, height: 8) }
+                }
+                #if os(macOS)
+                .toggleStyle(.checkbox)
+                #endif
+            }
+        }
+    }
+
+    /// Section title with a quick "All" / "None" switch for the whole group.
+    private func allNone(_ title: String, _ kinds: [ItemKind]) -> some View {
+        let all = Set(kinds).isSubset(of: interests)
+        return HStack {
+            Text(title)
+            Spacer()
+            Button(all ? "None" : "All") {
+                interestsRaw = Interests.encode(all ? interests.subtracting(kinds) : interests.union(kinds))
+            }
+            .buttonStyle(.borderless)
+            .font(.caption)
+        }
     }
 }
 

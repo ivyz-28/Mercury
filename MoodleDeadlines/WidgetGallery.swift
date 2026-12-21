@@ -104,6 +104,28 @@ enum TestFixtures {
             o("Jane Street", "FTTP", "Spring week", closes: 20, location: "London, UK",
               url: "https://www.janestreet.com/join-jane-street/programs-and-events/"),
             o("No Link Co", "Analyst", "Quant internship", closes: 22, url: "javascript:alert(1)")])),
+        ("O19 One of every role type (each row's colour and label should match its type; types switched off in Settings are hidden)", json([
+            o("Arm", "Hardware Engineer Intern", "Hardware internship", posted: -1, location: "Cambridge, UK"),
+            o("Monzo", "Product Management Intern", "Product internship", posted: -1, location: "London, UK"),
+            o("Arup", "Structural Engineering Summer Intern", "Engineering internship", posted: -2, location: "London, UK"),
+            o("Dept. of Engineering", "Summer research project", "Research (UROP)", posted: -2, location: "Cambridge, UK"),
+            o("Barclays", "Investment Banking Summer Analyst", "Banking internship", closes: 9, location: "London, UK"),
+            o("Bain", "Associate Consultant Intern", "Consulting internship", closes: 10, location: "London, UK"),
+            o("Linklaters", "Vacation Scheme", "Law vacation scheme", closes: 11, location: "London, UK"),
+            o("Cabinet Office", "Summer Internship", "Civil Service internship", closes: 12, location: "London, UK"),
+            o("Oxfam", "Campaigns Intern", "Charity internship", posted: -3, location: "Oxford, UK"),
+            o("BBC", "Production Trainee", "Media internship", posted: -3, location: "Salford, UK"),
+            o("Unilever", "Marketing Intern", "Marketing internship", posted: -3, location: "London, UK"),
+            o("Goldman Sachs", "Spring Insight", "Investment banking spring week", closes: 7, location: "London, UK"),
+            o("Mystery Co", "Intern", "Internship", posted: -4)])),
+        ("O20 Posting age: hand-added role on top, then NEW today, NEW yesterday, 3 days, 7 days; 8 and 30 days hidden", json([
+            o("Old Co", "Analyst Intern", "Quant internship", posted: -30),
+            o("Week Co", "SWE Intern", "Software internship", posted: -7),
+            o("Eight Co", "SWE Intern", "Software internship", posted: -8),
+            o("Three Co", "Quant Intern", "Quant internship", posted: -3),
+            o("Today Co", "ML Intern", "AI/ML/Data internship", posted: 0),
+            o("Yesterday Co", "Quant Intern", "Quant internship", posted: -1),
+            o("Hand Added", "Spring Insight", "Spring week", closes: 12)])),
         ("B1 Malformed JSON (expect error text)", "[{\"firm\": \"Oops\", \"role\": "),
         ("B2 Object instead of list (expect error text)", "{\"firm\": \"x\"}"),
         ("B3 Bad date format (expect error text)", "[{\"firm\": \"Date Co\", \"role\": \"x\", \"closes\": \"10/01/2027\"}]"),
@@ -211,7 +233,7 @@ enum TestFixtures {
         return (events.sorted { $0.date < $1.date }, nil)
     }
     static var appOpenings: (openings: [Opening], message: String?) {
-        let roles = ["O5", "O7", "O18"].flatMap { parseOpenings(text(openings, $0), keyword: nil, now: .now).openings }
+        let roles = ["O5", "O7", "O18", "O19"].flatMap { parseOpenings(text(openings, $0), keyword: nil, now: .now).openings }
         return (roles, nil)
     }
 }
@@ -232,30 +254,32 @@ struct WidgetGallery: View {
                     ForEach(TestFixtures.openings, id: \.0) { name, text in
                         let r = parseOpenings(Data(text.utf8), keyword: nil, now: .now)
                         let entry = OpeningsEntry(date: .now, openings: r.openings, message: r.message)
-                        caseRow(name) { OpeningsView(entry: entry, familyOverride: $0, filterOverride: .some(nil), prepCompaniesOverride: TestFixtures.prepCompanies) }
+                        caseRow(name) { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: entry, familyOverride: $0, filterOverride: .some(nil), prepCompaniesOverride: TestFixtures.prepCompanies) }
                     }
                     let mixed = parseOpenings(Data(TestFixtures.openings[4].1.utf8), keyword: nil, now: .now)
                     let mixedEntry = OpeningsEntry(date: .now, openings: mixed.openings, message: nil)
-                    caseRow("O5 page 2") { OpeningsView(entry: mixedEntry, familyOverride: $0, pageOverride: 1, filterOverride: .some(nil), prepCompaniesOverride: TestFixtures.prepCompanies) }
-                    caseRow("O5 last page (▼ must be dimmed)") { OpeningsView(entry: mixedEntry, familyOverride: $0, pageOverride: 999, filterOverride: .some(nil), prepCompaniesOverride: TestFixtures.prepCompanies) }
-                    ForEach(ItemKind.openingFilters.compactMap { $0 }) { k in
-                        caseRow("O5 filtered to \(k.rawValue)") { OpeningsView(entry: mixedEntry, familyOverride: $0, filterOverride: .some(k), prepCompaniesOverride: TestFixtures.prepCompanies) }
+                    let every = parseOpenings(Data(TestFixtures.openings.first { $0.0.hasPrefix("O19") }!.1.utf8), keyword: nil, now: .now)
+                    let everyEntry = OpeningsEntry(date: .now, openings: every.openings, message: nil)
+                    caseRow("O5 page 2") { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: mixedEntry, familyOverride: $0, pageOverride: 1, filterOverride: .some(nil), prepCompaniesOverride: TestFixtures.prepCompanies) }
+                    caseRow("O5 last page (▼ must be dimmed)") { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: mixedEntry, familyOverride: $0, pageOverride: 999, filterOverride: .some(nil), prepCompaniesOverride: TestFixtures.prepCompanies) }
+                    ForEach(ItemKind.roleKinds) { k in
+                        caseRow("O19 filtered to \(k.rawValue) (small: the filter capsule must fit beside ▲▼ and ☆)") { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: everyEntry, familyOverride: $0, filterOverride: .some(k), prepCompaniesOverride: TestFixtures.prepCompanies) }
                     }
                     caseRow("O5 Star on (shows only roles starred in the app; else 'No starred roles')") {
-                        OpeningsView(entry: mixedEntry, familyOverride: $0, filterOverride: .some(nil), starredOnlyOverride: true, prepCompaniesOverride: TestFixtures.prepCompanies)
+                        OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: mixedEntry, familyOverride: $0, filterOverride: .some(nil), starredOnlyOverride: true, prepCompaniesOverride: TestFixtures.prepCompanies)
                     }
                     caseRow("O5 with keyword filter \"quant\" (only Quant rows)") {
                         let r = parseOpenings(Data(TestFixtures.openings[4].1.utf8), keyword: "quant", now: .now)
-                        OpeningsView(entry: OpeningsEntry(date: .now, openings: r.openings, message: r.message),
+                        OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: OpeningsEntry(date: .now, openings: r.openings, message: r.message),
                                      familyOverride: $0, filterOverride: .some(nil), prepCompaniesOverride: TestFixtures.prepCompanies)
                     }
                     let springOnly = parseOpenings(Data(TestFixtures.openings[7].1.utf8), keyword: nil, now: .now)
                     caseRow("O8 filtered to Quant (expect empty message)") {
-                        OpeningsView(entry: OpeningsEntry(date: .now, openings: springOnly.openings, message: nil),
+                        OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: OpeningsEntry(date: .now, openings: springOnly.openings, message: nil),
                                      familyOverride: $0, filterOverride: .some(.quant), prepCompaniesOverride: TestFixtures.prepCompanies)
                     }
                     caseRow("No feed URL set") {
-                        OpeningsView(entry: OpeningsEntry(date: .now, openings: [], message: noURLMessage("openings feed URL")),
+                        OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: OpeningsEntry(date: .now, openings: [], message: noURLMessage("openings feed URL")),
                                      familyOverride: $0)
                     }
 

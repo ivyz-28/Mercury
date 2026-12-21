@@ -1,0 +1,51 @@
+# internship-feed
+
+Builds `openings.json` for the Mercury app and uploads it to a GitHub gist every 6 hours (GitHub Actions).
+
+- **Automatic roles:** open internships from SimplifyJobs' public list, filtered to your locations (UK by default; set the
+  `LOCATIONS` repository variable to change it). Categories: Quant, Software, AI/ML/Data, Hardware and Product. Up to
+  300 roles, newest first. PhD, Master's, MBA and apprenticeship roles are left out.
+- **Every other field (optional):** with a Reed API key, the updater also searches UK internships on reed.co.uk in
+  engineering, research, banking and finance, consulting, law, policy, charity, media and marketing (up to 40 each,
+  13 searches a run). Get a key at reed.co.uk/developers/jobseeker, then add it as the repository secret `REED_API_KEY`
+  (Settings → Secrets and variables → Actions). Without it this step is skipped.
+- **Your own roles:** anything in `manual.json` is added at the top and dropped after its closing date.
+
+## Adding roles by hand (`manual.json`)
+
+```json
+[
+  {"firm": "Linklaters", "role": "Vacation Scheme", "type": "Law vacation scheme",
+   "closes": "2027-01-15", "location": "London, UK", "url": "https://..."}
+]
+```
+
+`firm` and `role` are required. Dates are `yyyy-mm-dd`. Mercury puts each role in a group by the words in `type`
+(checked top to bottom; the first group that matches wins), and only shows the groups a student has switched on in Settings:
+
+| Group in Mercury | Put one of these words in `type` |
+|---|---|
+| Spring weeks | spring (not "Spring Boot"), or insight + day / week / programme / event |
+| Quant | quant, quantitative, trading, trader |
+| Law | law, legal, solicitor, barrister, pupillage, paralegal, compliance, vacation, "training contract" |
+| Software | software, swe, developer, technology, tech, cyber, cybersecurity, devops, frontend, backend, web, computing, computer |
+| AI/ML | ai, ml, data, artificial, "machine learning" |
+| Hardware | hardware, electronics, electrical, embedded, fpga, asic |
+| Product | product |
+| Marketing & Business | marketing, advertising, brand, relations, pr (and below: business, sales, communications, comms, hr, operations, resources) |
+| Policy & Government | policy, government, parliament, parliamentary, politics, political, "civil service", "public sector", "public affairs" |
+| Consulting | consulting, consultancy, consultant, strategy |
+| Banking & Finance | banking, bank, finance, financial, investment, markets, accounting, accountancy, accountant, audit, insurance, actuarial, asset, wealth, equity, hedge, tax, economics |
+| Charity | charity, charities, nonprofit, ngo, volunteering, humanitarian, "non profit", "not for profit" |
+| Media & Arts | media, arts, art, journalism, publishing, editorial, film, tv, television, theatre, music, museum |
+| Engineering | engineering, engineer, engineers, mechanical, civil, aerospace, chemical, structural, manufacturing, materials, surveying |
+| Research | research, researcher, urop, lab |
+| Other roles | anything else |
+
+Examples: `"Law vacation scheme"`, `"Investment banking spring week"` (a spring week), `"Civil Service internship"`
+(Policy & Government), `"Structural engineering internship"` (Engineering).
+
+## Checking it
+
+`python3 update_feed.py --self-test` checks the filtering. Running it without `GIST_ID`/`GIST_TOKEN` prints the feed
+instead of uploading it.

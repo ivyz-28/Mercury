@@ -43,8 +43,8 @@ enum OALinks {
         guard kinds.contains(kind) else { return [] }
         let key = normalize(firm)
         guard !key.isEmpty else { return [] }
-        return zip(sources, companies).compactMap { source, names in
-            guard let slug = names.first(where: { normalize($0) == key }),
+        return zip(sources, lookup(companies)).compactMap { source, names in
+            guard let slug = names[key],
                   let url = URL(string: source.page(slug)) else { return nil }
             return PrepLink(name: source.name, icon: source.icon, url: url)
         }
@@ -53,6 +53,18 @@ enum OALinks {
     /// The single page a widget row opens: the earliest stage there is a page for.
     static func first(firm: String, kind: ItemKind, companies: [[String]] = cached) -> PrepLink? {
         links(firm: firm, kind: kind, companies: companies).first
+    }
+
+    /// Normalised name → folder name for each source, built once per company list instead of on every lookup
+    /// (normalising ~900 names for each of ~300 roles on every redraw made filtering slow).
+    private static var index: (lists: [[String]], maps: [[String: String]]) = ([], [])
+    private static func lookup(_ companies: [[String]]) -> [[String: String]] {
+        if index.lists != companies {   // same list as last time: compared by storage, so this is cheap
+            index = (companies, companies.map { names in
+                Dictionary(names.map { (normalize($0), $0) }, uniquingKeysWith: { first, _ in first })   // first match wins, as before
+            })
+        }
+        return index.maps
     }
 
     static func normalize(_ s: String) -> String {

@@ -303,6 +303,7 @@ struct OpeningsEntry: TimelineEntry {
 
 struct OpeningsView: View {
     @Environment(\.widgetFamily) private var envFamily
+    var interestsOverride: Set<ItemKind>? = nil    // test gallery: every role type, whatever Settings says (first, for init order)
     let entry: OpeningsEntry
     var familyOverride: WidgetFamily? = nil   // test gallery: draw a given size
     var pageOverride: Int? = nil              // test gallery: show a given page (999 = last)
@@ -315,17 +316,26 @@ struct OpeningsView: View {
     private let roles = RoleStore()   // the app's starred / hidden / applied roles (shared store)
     private var oaCompanies: [[String]] { prepCompaniesOverride ?? OALinks.cached }
 
-    private var filter: ItemKind? { filterOverride ?? currentOpeningFilter() }
+    private var interests: Set<ItemKind> { interestsOverride ?? Interests.selected }
+    /// A filter left on a type you've since switched off in Settings falls back to all roles.
+    private var filter: ItemKind? {
+        let f = filterOverride ?? currentOpeningFilter()
+        return f.flatMap { interests.contains($0) ? $0 : nil }
+    }
     private var starredOnly: Bool { starredOnlyOverride ?? currentStarredOnly() }
     /// Hidden and applied roles left out; starred roles first, otherwise the feed's order.
     private var shown: [Opening] {
-        entry.openings.enumerated()
+        let interests = interests   // read the shared setting once, not per role
+        return entry.openings.enumerated()
             .filter { !roles.hidden.contains($0.element.id) && roles.applied[$0.element.id] == nil }
             .filter { !starredOnly || roles.starred.contains($0.element.id) }
+            .filter { interests.contains($0.element.kind) }   // only the role types chosen in the app's Settings
             .filter { filter == nil || $0.element.kind == filter }
+            .filter { $0.element.isRecent(now: entry.date) }   // only roles posted in the last week
             .sorted { a, b in
-                let (sa, sb) = (roles.starred.contains(a.element.id), roles.starred.contains(b.element.id))
-                return sa != sb ? sa : a.offset < b.offset
+                // Newest first; hand-added roles (no posting date, usually with a deadline) at the very top.
+                let (pa, pb) = (a.element.posted ?? .distantFuture, b.element.posted ?? .distantFuture)
+                return pa != pb ? pa > pb : a.offset < b.offset
             }
             .map(\.element)
     }
@@ -358,7 +368,7 @@ struct OpeningsView: View {
                 .padding(.bottom, 2)
                 if shown.isEmpty {
                     Text(starredOnly ? "No starred roles\(filter.map { " in \($0.rawValue)" } ?? "")"
-                         : filter == nil ? "No open roles" : "No \(filter!.rawValue.lowercased()) open")
+                         : interests.isEmpty ? "Choose role types in Mercury's Settings" : filter == nil ? "No roles posted this week" : "No new \(filter!.rawValue.lowercased()) roles this week")
                         .font(WidgetStyle.rowTitle).foregroundStyle(.secondary)
                 }
                 ForEach(shown.dropFirst(offset).prefix(limit)) { o in
@@ -385,6 +395,15 @@ struct OpeningsView: View {
                     if roles.starred.contains(o.id) {
                         Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(.yellow)
                             .accessibilityLabel("Starred")
+                    }
+                    if o.isNew(now: entry.date) {
+                        Text("NEW")
+                            .font(.system(size: 8, weight: .heavy))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 3).padding(.vertical, 1)
+                            .background(Capsule().fill(.green))
+                            .fixedSize()
+                            .accessibilityLabel("Posted in the last day")
                     }
                     Text(o.displayFirm).font(WidgetStyle.rowTitle).lineLimit(1).layoutPriority(1)
                     if let place = o.shortLocation {

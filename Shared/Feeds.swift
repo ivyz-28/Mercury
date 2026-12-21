@@ -210,7 +210,7 @@ func parseDeadlines(_ data: Data, deadlinesOnly: Bool, now: Date, site: CourseSi
                 let title = d.title[..<open].trimmingCharacters(in: .whitespaces)
                 let course = d.title[d.title.index(after: open)..<d.title.index(before: d.title.endIndex)].trimmingCharacters(in: .whitespaces)
                 // Only split when both halves are real ("[]", a title that is only "[X]", or nested brackets stay as typed).
-                if !title.isEmpty, !course.isEmpty, !course.contains("[") {
+                if !title.isEmpty, !course.isEmpty, !course.contains("["), !course.contains("]"), !title.contains("[") {
                     d = Deadline(id: d.id, title: title, course: course,
                                  date: d.date, allDay: d.allDay, uid: d.uid, site: site, link: d.link)
                 }
@@ -300,43 +300,97 @@ enum ItemKind: String, CaseIterable, Identifiable {
     case moodle = "Moodle"
     case canvas = "Canvas"
     case spring = "Spring weeks"
+    // STEM
     case quant = "Quant"
     case software = "Software"
     case ai = "AI/ML"
+    case hardware = "Hardware"
+    case product = "Product"
+    case engineering = "Engineering"
+    case research = "Research"
+    // Non-STEM
+    case banking = "Banking & Finance"
+    case consulting = "Consulting"
+    case law = "Law"
+    case policy = "Policy & Government"
+    case charity = "Charity"
+    case media = "Media & Arts"
+    case marketing = "Marketing & Business"
     case other = "Other roles"
 
     var id: String { rawValue }
 
     var color: Color {
         switch self {
-        case .moodle:   .red
-        case .canvas:   .brown
-        case .spring:   .purple
-        case .quant:    .green
-        case .software: .blue
-        case .ai:       .orange
-        case .other:    .gray
+        case .moodle:      .red
+        case .canvas:      .brown
+        case .spring:      .purple
+        case .quant:       .green
+        case .software:    .blue
+        case .ai:          .orange
+        case .hardware:    Color(hex: 0x00C2E0)   // cyan
+        case .product:     Color(hex: 0xFF4FA3)   // pink
+        case .engineering: Color(hex: 0x00897B)   // dark teal
+        case .research:    Color(hex: 0xA3D10D)   // lime
+        case .banking:     Color(hex: 0xE3B000)   // gold
+        case .consulting:  Color(hex: 0x0369A1)   // deep sea blue
+        case .law:         Color(hex: 0x9F1239)   // crimson
+        case .policy:      Color(hex: 0x57534E)   // warm slate
+        case .charity:     Color(hex: 0xC4B5FD)   // lavender
+        case .media:       Color(hex: 0x7D8C2A)   // olive
+        case .marketing:   Color(hex: 0xD4A373)   // tan
+        case .other:       .gray
         }
     }
 
     /// Short label for tight spaces (small widget filter).
     var shortName: String {
         switch self {
-        case .moodle: "Moodle"
-        case .canvas: "Canvas"
-        case .spring: "Spring"
-        case .quant: "Quant"
         case .software: "SWE"
-        case .ai: "AI/ML"
+        case .spring: "Spring"
+        case .hardware: "HW"
+        case .product: "Prod"
+        case .engineering: "Eng"
+        case .research: "Res"
+        case .banking: "Fin"
+        case .consulting: "Consult"
+        case .policy: "Policy"
+        case .media: "Media"
+        case .marketing: "Biz"
         case .other: "Other"
+        default: rawValue
         }
     }
 
     /// Coursework from Moodle or Canvas, as opposed to roles.
     var isCoursework: Bool { self == .moodle || self == .canvas }
 
-    /// The kinds the internships filter steps through (nil = all).
-    static let openingFilters: [ItemKind?] = [nil, .spring, .quant, .software, .ai]
+    static let stem: [ItemKind] = [.quant, .software, .ai, .hardware, .product, .engineering, .research]
+    static let nonSTEM: [ItemKind] = [.banking, .consulting, .law, .policy, .charity, .media, .marketing]
+    /// Every role type, in the order lists and menus show them.
+    static let roleKinds: [ItemKind] = [.spring] + stem + nonSTEM + [.other]
+
+    /// The kinds the internships widget filter steps through (nil = all): only the types you're interested in.
+    static var openingFilters: [ItemKind?] { [nil] + roleKinds.filter(Interests.selected.contains) }
+}
+
+extension Color {
+    /// 0xRRGGBB. The role colours were picked so no two look alike on light or dark backgrounds.
+    init(hex: UInt32) {
+        self.init(red: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+    }
+}
+
+/// Which role types you want to see, chosen in Settings. Stored in the shared store so the widgets follow it.
+enum Interests {
+    static let key = "interests"
+    /// Every type the automatic feed fills (plus spring weeks and other roles); non-STEM types are opt-in.
+    static let defaultRaw = [ItemKind.spring, .quant, .software, .ai, .hardware, .product, .other].map(\.rawValue).joined(separator: "\n")
+
+    static func decode(_ raw: String) -> Set<ItemKind> { Set(raw.split(separator: "\n").compactMap { ItemKind(rawValue: String($0)) }) }
+    static func encode(_ kinds: Set<ItemKind>) -> String { ItemKind.roleKinds.filter(kinds.contains).map(\.rawValue).joined(separator: "\n") }
+
+    static var selected: Set<ItemKind> { decode(SharedStore.defaults.string(forKey: key) ?? defaultRaw) }
 }
 
 extension Opening {
@@ -344,12 +398,42 @@ extension Opening {
     var kind: ItemKind {
         // Whole words, so "ai" inside "trainee" or "retail" doesn't count.
         let words = Set((type ?? "").lowercased().split(whereSeparator: { !($0.isLetter || $0.isNumber) }).map(String.init))
-        if words.contains("spring") { return .spring }
-        if words.contains(where: { $0.hasPrefix("quant") }) { return .quant }
-        if !words.isDisjoint(with: ["software", "swe"]) { return .software }
-        if !words.isDisjoint(with: ["ai", "ml", "data", "machine", "artificial"]) { return .ai }
+        // First match wins, so "Software engineering internship" is Software and "Bank spring week" is a spring week.
+        // Keep README.md (internship-feed) in step with these lists.
+        func any(_ list: Set<String>) -> Bool { !words.isDisjoint(with: list) }
+        func pair(_ a: String, _ b: String) -> Bool { words.contains(a) && words.contains(b) }
+        if words.contains("spring") && !words.contains("boot") { return .spring }   // not "Spring Boot developer"
+        if ["day", "week", "programme", "program", "event"].contains(where: { pair("insight", $0) }) { return .spring }
+        if any(["quant", "quants", "quantitative", "trading", "trader"]) { return .quant }
+        if any(["law", "legal", "solicitor", "solicitors", "barrister", "pupillage", "paralegal", "compliance", "vacation"])
+            || pair("training", "contract") { return .law }
+        if any(["software", "swe", "developer", "developers", "technology", "tech", "cyber", "cybersecurity", "devops",
+                "frontend", "backend", "web", "computing", "computer"]) { return .software }
+        if any(["ai", "ml", "data", "artificial"]) || pair("machine", "learning") { return .ai }
+        if any(["hardware", "electronics", "electrical", "embedded", "fpga", "asic"]) { return .hardware }
+        if any(["product"]) { return .product }
+        if any(["marketing", "advertising", "brand", "relations", "pr"]) { return .marketing }   // before "public" and "strategy"
+        if any(["policy", "government", "parliament", "parliamentary", "politics", "political"])
+            || pair("civil", "service") || pair("public", "sector") || pair("public", "affairs") { return .policy }
+        if any(["consulting", "consultancy", "consultant", "strategy"]) { return .consulting }
+        if any(["banking", "bank", "finance", "financial", "investment", "markets", "accounting", "accountancy", "accountant",
+                "audit", "insurance", "actuarial", "asset", "wealth", "equity", "hedge", "tax", "economics"]) { return .banking }
+        if any(["charity", "charities", "nonprofit", "ngo", "volunteering", "humanitarian"])
+            || pair("non", "profit") || pair("not", "profit") { return .charity }
+        if any(["media", "arts", "art", "journalism", "publishing", "editorial", "film", "tv", "television", "theatre",
+                "music", "museum"]) { return .media }
+        if any(["business", "sales", "communications", "comms", "hr", "operations", "resources"]) { return .marketing }
+        if any(["engineering", "engineer", "engineers", "mechanical", "civil", "aerospace", "chemical", "structural",
+                "manufacturing", "materials", "surveying"]) { return .engineering }
+        if any(["research", "researcher", "urop", "lab"]) { return .research }
         return .other
     }
+
+    /// Posted in the last 7 days. Roles with no posting date (ones you added by hand, with a deadline) always count.
+    func isRecent(now: Date) -> Bool { posted.map { daysUntil($0, now: now) >= -7 } ?? true }
+
+    /// Posted within about a day. The feed only has dates, not times, so this means posted today or yesterday.
+    func isNew(now: Date) -> Bool { posted.map { daysUntil($0, now: now) >= -1 } ?? false }
 
     /// Firm name, or a placeholder when the feed left it empty.
     var displayFirm: String {
