@@ -3,13 +3,16 @@ import SwiftUI
 @main
 struct MoodleDeadlinesApp: App {
     @AppStorage("appearance") private var appearance = "system"   // set in Settings
+    /// Stars, hides, applications and submitted ticks: one copy shared by every window (⌘N), so windows never
+    /// save over each other.
+    @State private var store = RoleStore(moveFrom: .standard)
 
     init() { SharedStore.moveLinksToGroup() }   // before ContentView reads them
 
     var body: some Scene {
         #if os(macOS)
         WindowGroup {
-            ContentView()   // applies the Appearance setting itself
+            ContentView().environment(store)   // applies the Appearance setting itself
         }
         .defaultSize(width: 1000, height: 650)
         .commands { DeveloperCommands() }
@@ -18,7 +21,7 @@ struct MoodleDeadlinesApp: App {
         #endif
         #else
         WindowGroup {
-            ContentView().preferredColorScheme(scheme)
+            ContentView().environment(store).preferredColorScheme(scheme)
         }
         #endif
     }

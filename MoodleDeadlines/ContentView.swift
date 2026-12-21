@@ -12,7 +12,7 @@ struct ContentView: View {
     @State private var search = ""
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var store = RoleStore()
+    @Environment(RoleStore.self) private var savedStore   // one for the whole app, so two windows never save over each other
     @AppStorage(Reminders.key, store: SharedStore.defaults) private var reminderLead = 0
     @State private var deadlines: [Deadline] = []
     @State private var openings: [Opening] = []
@@ -26,21 +26,33 @@ struct ContentView: View {
     @State private var oaCompanies = OALinks.cached
     @State private var width: CGFloat = 1000
     @AppStorage("appearance") private var appearance = "system"
+    @State private var reloads = 0   // the newest reload wins: an older or cancelled one never overwrites it
     #if DEBUG
     @AppStorage("debug.useTestData") private var useTestData = false   // Developer menu in the menu bar
+    /// Test data gets its own stars, hides and applications (empty each time Mercury starts, shared by its windows),
+    /// so trying things out never touches, or shows, your real ones.
+    private static let testStore: RoleStore = {
+        UserDefaults.standard.removePersistentDomain(forName: "mercury.testdata")
+        return RoleStore(defaults: UserDefaults(suiteName: "mercury.testdata")!)
+    }()
+    private var store: RoleStore { useTestData ? Self.testStore : savedStore }
+    #else
+    private var store: RoleStore { savedStore }
     #endif
 
     var body: some View {
+        let lists = lists()
         NavigationStack {
             Group {
-                if width > 700 {
-                    wide(width: width)
+                // Below 850 pt the two columns squeeze rows and tab names, so switch to one column.
+                if width > 850 {
+                    wide(width: width, lists: lists)
                 } else {
                     // Narrow: one scrolling list with the calendar on top, so the list is always reachable.
-                    list(top: VStack(alignment: .leading, spacing: 12) {
-                        calendar(cellHeight: 40, large: false)
+                    list(lists[tab]!, top: VStack(alignment: .leading, spacing: 12) {
+                        calendar(lists[tab]!, cellHeight: 40, large: false)
                         Legend(filter: $filter, kinds: legendKinds, names: legendNames)
-                        tabPicker
+                        tabPicker(lists)
                     }.padding(.bottom, 8))
                 }
             }
@@ -49,9 +61,10 @@ struct ContentView: View {
             .navigationTitle("Mercury")
             .searchable(text: $search, prompt: "Search roles and coursework")
             .toolbar {
-                ToolbarItem { FilterMenu(filter: $filter, kinds: legendKinds, names: legendNames) }
+                ToolbarItem { FilterMenu(filter: $filter, kinds: legendKinds, names: legendNames).labelStyle(.titleAndIcon) }
                 ToolbarItem {
                     Button { Task { await reload() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                        .labelStyle(.titleAndIcon)
                         .disabled(loading)
                         .help("Load the latest deadlines and roles")
                 }
@@ -68,6 +81,7 @@ struct ContentView: View {
             .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await reload() } } }
             .onChange(of: store.submitted) { Task { await scheduleReminders() } }
             .onChange(of: reminderLead) { Task { await scheduleReminders() } }
+
             .task {
                 while (try? await Task.sleep(for: .seconds(30 * 60))) != nil { await reload() }
             }
@@ -112,21 +126,23 @@ struct ContentView: View {
     #endif
 
     /// Wide and full screen: the calendar column grows with the window (up to 560 pt) so it fills the space.
-    private func wide(width: CGFloat) -> some View {
+    private func wide(width: CGFloat, lists: [Tab: [Item]]) -> some View {
         let column = min(max(320, width * 0.36), 560)
         let roomy = width > 1200
         return HStack(alignment: .top, spacing: roomy ? 32 : 24) {
             ScrollView {
                 VStack(alignment: .leading, spacing: roomy ? 22 : 14) {
-                    calendar(cellHeight: max(40, column / 7 * 0.82), large: column > 420)
+                    calendar(lists[tab]!, cellHeight: max(40, column / 7 * 0.82), large: column > 420)
                     Legend(filter: $filter, kinds: legendKinds, names: legendNames)
-                    SummaryCards(items: openItems, store: store, starredCount: count(.starred), large: roomy)
+                    // Every card follows the search and the filter, like the tabs.
+                    SummaryCards(items: lists[.open]!, store: store, starredCount: lists[.starred]!.count,
+                                 appliedCount: lists[.applied]!.count, large: roomy)
                 }
             }
             .frame(width: column)
             VStack(alignment: .leading, spacing: 12) {
-                tabPicker
-                list(top: EmptyView())
+                tabPicker(lists)
+                list(lists[tab]!, top: EmptyView())
             }
         }
         .padding(roomy ? 28 : 16)
@@ -134,19 +150,19 @@ struct ContentView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func calendar(cellHeight: CGFloat, large: Bool) -> some View {
-        MonthCalendar(month: $month, selectedDay: $selectedDay, items: visible, cellHeight: cellHeight, large: large)
+    private func calendar(_ items: [Item], cellHeight: CGFloat, large: Bool) -> some View {
+        MonthCalendar(month: $month, selectedDay: $selectedDay, items: items, cellHeight: cellHeight, large: large)
     }
 
-    private var tabPicker: some View {
-        GlassTabBar(options: Tab.allCases.map { .init(value: $0, title: "\($0.rawValue) (\(count($0)))", icon: $0.icon) },
+    private func tabPicker(_ lists: [Tab: [Item]]) -> some View {
+        GlassTabBar(options: Tab.allCases.map { .init(value: $0, title: "\($0.rawValue) (\(lists[$0]!.count))", icon: $0.icon) },
                     selection: $tab)
     }
 
-    private func list<Top: View>(top: Top) -> some View {
-        ItemList(items: visible, tab: tab, selectedDay: $selectedDay, problems: problems, filter: filter,
+    private func list<Top: View>(_ items: [Item], top: Top) -> some View {
+        ItemList(items: items, tab: tab, selectedDay: $selectedDay, problems: problems, filter: filter,
                  filterName: filter.map { legendNames[$0] ?? $0.rawValue }, search: search,
-                 noInterests: Interests.decode(interestsRaw).isEmpty, top: top)
+                 noInterests: Interests.decode(interestsRaw).isEmpty, loading: loading, top: top)
     }
 
     // MARK: Items per tab
@@ -167,7 +183,7 @@ struct ContentView: View {
     private func item(_ o: Opening) -> Item {
         Item(id: "o-\(o.rowID)", kind: o.kind, title: o.displayFirm,
              detail: o.role.trimmingCharacters(in: .whitespaces).isEmpty ? nil : o.role, date: o.closes, dateOnly: true,
-             note: o.posted.map { "Posted " + dateText($0) } ?? "Rolling",
+             note: o.posted.map { "Posted " + dateText($0) } ?? (o.closes == nil ? "Rolling" : nil),
              location: o.location, prepLinks: OALinks.links(firm: o.firm, kind: o.kind, companies: oaCompanies), opening: o)
     }
 
@@ -181,7 +197,9 @@ struct ContentView: View {
         case .open:
             return openItems
         case .starred:
-            return shownOpenings.filter { store.starred.contains($0.id) && !store.hidden.contains($0.id) }.map(item)
+            // Applied roles live under Applied only (as in the widget).
+            return shownOpenings.filter { store.starred.contains($0.id) && !store.hidden.contains($0.id) && store.applied[$0.id] == nil }
+                .map(item)
         case .hidden:
             return shownOpenings.filter { store.hidden.contains($0.id) }.map(item)
         case .applied:
@@ -193,18 +211,27 @@ struct ContentView: View {
                              location: a.location,
                              prepLinks: OALinks.links(firm: a.firm, kind: ItemKind(rawValue: a.kind) ?? .other, companies: oaCompanies))
                 i.appliedID = a.id
+                // Still in the feed: its live entry. Gone: the saved one, so its application page still opens.
                 i.opening = openings.first { $0.id == a.id }
+                    ?? Opening(firm: a.firm, role: a.role, type: nil, closes: nil, posted: nil, location: a.location, url: a.url)
                 return i
             }
         }
     }
 
-    private func count(_ t: Tab) -> Int { items(for: t).filter { matches($0.kind) && rowMatchesSearch($0) }.count }
+    /// Every tab's rows after the filter and search, worked out once per redraw (the tab names, calendar, list and
+    /// cards all use them; working each out separately rebuilt every row about 7 times per keystroke).
+    private func lists() -> [Tab: [Item]] {
+        Dictionary(uniqueKeysWithValues: Tab.allCases.map { t in (t, items(for: t).filter { matches($0.kind) && rowMatchesSearch($0) }) })
+    }
 
-    /// Every word typed must start a word somewhere in the row (name, role, course, place, type or note).
+    /// Every word typed must start a word somewhere in the row (name, role, course, place, type, note,
+    /// or an application's stage and your notes). The firm's short name lets "jpmorgan" find "J.P. Morgan".
     private func rowMatchesSearch(_ i: Item) -> Bool {
+        let application = i.appliedID.flatMap { store.applied[$0] }
         let text = [i.title, i.detail, i.location, i.kind.rawValue, i.note, i.opening?.type,
-                    i.kind.isCoursework ? "Coursework" : nil].compactMap { $0 }.joined(separator: " ")
+                    i.kind.isCoursework ? "Coursework" : nil, i.opening.map { OALinks.normalize($0.firm) },
+                    application?.currentStage.rawValue, application?.notes].compactMap { $0 }.joined(separator: " ")
         return matchesSearch(search, in: text)
     }
 
@@ -222,8 +249,6 @@ struct ContentView: View {
         return coursework + ItemKind.roleKinds.filter(Interests.decode(interestsRaw).contains)
     }
     private var legendNames: [ItemKind: String] { deadlines.isEmpty ? [.moodle: "Coursework"] : [:] }
-
-    private var visible: [Item] { items(for: tab).filter { matches($0.kind) && rowMatchesSearch($0) } }
 
     // MARK: Loading
 
@@ -245,8 +270,10 @@ struct ContentView: View {
     }
 
     private func reload() async {
+        reloads += 1
+        let mine = reloads
         loading = true
-        defer { loading = false }
+        defer { if mine == reloads { loading = false } }
         // The company lists load alongside the feeds, so they never hold up the deadlines.
         async let prep: Void = OALinks.refreshIfStale()
         let d: (events: [Deadline], message: String?)
@@ -267,11 +294,14 @@ struct ContentView: View {
         async let ol = loadOpenings(urlString: feedURL, keyword: nil)
         (d, o) = await (dl, ol)
         #endif
+        // A newer reload started (links changed, test data switched) or this one was cancelled: its results are stale.
+        guard mine == reloads, !Task.isCancelled else { return }
         deadlines = d.events
         openings = o.openings
         store.migrate(o.openings)
         await scheduleReminders()
         await prep
+        guard mine == reloads else { return }
         #if DEBUG
         if !useTestData { oaCompanies = OALinks.cached }
         #else
@@ -285,5 +315,5 @@ struct ContentView: View {
 }
 
 #Preview {
-    ContentView()
+    ContentView().environment(RoleStore())
 }

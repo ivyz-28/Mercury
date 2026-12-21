@@ -54,8 +54,10 @@ struct AppliedRole: Codable, Identifiable {
     var location: String? = nil
     let appliedOn: Date
     // Optional, so applications saved before stages existed still load (as "Applied", no notes).
-    var stage: Stage? = nil
+    // Saved as text, not a Stage: a stage this build doesn't know (added by a newer one) is kept, not lost on save.
+    var stage: String? = nil
     var notes: String? = nil
+    var url: String? = nil  // the application page, so it still opens after the role leaves the feed
 
     /// Where an application has got to.
     enum Stage: String, Codable, CaseIterable, Identifiable {
@@ -71,7 +73,7 @@ struct AppliedRole: Codable, Identifiable {
         }
     }
 
-    var currentStage: Stage { stage ?? .applied }
+    var currentStage: Stage { stage.flatMap(Stage.init(rawValue:)) ?? .applied }
 }
 
 /// Your starred, hidden and applied roles, saved on this device in the shared store so the widgets follow them.
@@ -84,22 +86,26 @@ final class RoleStore {
 
     private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = SharedStore.defaults) {
+    /// `moveFrom`: the app passes its own old settings, to move anything saved before the shared store existed.
+    /// Widgets and the test-data store pass nothing, so they never pick up (or copy) the real data.
+    init(defaults: UserDefaults = SharedStore.defaults, moveFrom old: UserDefaults? = nil) {
         self.defaults = defaults
-        // One-time move of anything saved before the shared store existed.
-        for key in ["roles.starred", "roles.hidden", "roles.applied"]
-        where defaults.object(forKey: key) == nil && defaults !== UserDefaults.standard {
-            if let old = UserDefaults.standard.data(forKey: key) { defaults.set(old, forKey: key) }
+        for key in ["roles.starred", "roles.hidden", "roles.applied"] where defaults.object(forKey: key) == nil {
+            if let data = old?.data(forKey: key) { defaults.set(data, forKey: key) }
         }
         starred = Self.load(Set<String>.self, "roles.starred", defaults) ?? []
         hidden = Self.load(Set<String>.self, "roles.hidden", defaults) ?? []
-        applied = Self.load([String: AppliedRole].self, "roles.applied", defaults) ?? [:]
+        // One by one, so an entry this build can't read doesn't take every other application with it.
+        let entries = Self.load([String: Lenient<AppliedRole>].self, "roles.applied", defaults) ?? [:]
+        let readable = entries.compactMapValues(\.value)
+        if readable.count != entries.count { Self.keepUnreadable("roles.applied", defaults) }
+        applied = readable
         submitted = Self.load(Set<String>.self, "moodle.submitted", defaults) ?? []
         // Build 34: coursework IDs dropped the "|<start time>" suffix (they're the calendar's UID now).
         // Keep the old ID too: recurring events still use it.
         if !defaults.bool(forKey: "ids.v2") {
             let stripped = submitted.compactMap { id in id.lastIndex(of: "|").map { String(id[..<$0]) } }
-            if !stripped.isEmpty { submitted.formUnion(stripped); save(submitted, "moodle.submitted") }
+            if !stripped.isEmpty { submitted.formUnion(stripped); save(submitted, "moodle.submitted", redrawWidgets: false) }
             defaults.set(true, forKey: "ids.v2")
         }
     }
@@ -111,9 +117,10 @@ final class RoleStore {
         for o in openings where o.legacyID != o.id {
             if starred.remove(o.legacyID) != nil { starred.insert(o.id); changed = true }
             if hidden.remove(o.legacyID) != nil { hidden.insert(o.id); changed = true }
-            if let a = applied.removeValue(forKey: o.legacyID) {
+            // Never over a record already saved under the new ID: that one is newer (a later stage, newer notes).
+            if applied[o.id] == nil, let a = applied.removeValue(forKey: o.legacyID) {
                 applied[o.id] = AppliedRole(id: o.id, firm: a.firm, role: a.role, kind: a.kind, location: a.location,
-                                            appliedOn: a.appliedOn, stage: a.stage, notes: a.notes)
+                                            appliedOn: a.appliedOn, stage: a.stage, notes: a.notes, url: a.url ?? o.url)
                 changed = true
             }
         }
@@ -135,7 +142,8 @@ final class RoleStore {
 
     func toggleApplied(_ o: Opening) {
         if applied.removeValue(forKey: o.id) == nil {
-            applied[o.id] = AppliedRole(id: o.id, firm: o.firm, role: o.role, kind: o.kind.rawValue, location: o.location, appliedOn: .now)
+            applied[o.id] = AppliedRole(id: o.id, firm: o.firm, role: o.role, kind: o.kind.rawValue, location: o.location,
+                                        appliedOn: .now, url: o.url)
         }
         save(applied, "roles.applied")
     }
@@ -146,7 +154,7 @@ final class RoleStore {
     }
 
     func setStage(_ id: String, _ stage: AppliedRole.Stage) {
-        applied[id]?.stage = stage
+        applied[id]?.stage = stage.rawValue
         save(applied, "roles.applied")
     }
 
@@ -161,12 +169,22 @@ final class RoleStore {
         save(applied, "roles.applied")
     }
 
-    private func save<T: Encodable>(_ value: T, _ key: String) {
+    private func save<T: Encodable>(_ value: T, _ key: String, redrawWidgets: Bool = true) {
         defaults.set(try? JSONEncoder().encode(value), forKey: key)
-        WidgetCenter.shared.reloadAllTimelines()   // redraw widgets with the change
+        if redrawWidgets { WidgetCenter.shared.reloadAllTimelines() }   // not from inside a widget's own drawing
     }
 
+    /// Saved data this build can't read is copied aside before anything can save over it, so a newer build
+    /// (or a fix) can still get it back.
     private static func load<T: Decodable>(_ type: T.Type, _ key: String, _ defaults: UserDefaults) -> T? {
-        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
+        guard let data = defaults.data(forKey: key) else { return nil }
+        guard let value = try? JSONDecoder().decode(T.self, from: data) else { keepUnreadable(key, defaults); return nil }
+        return value
+    }
+
+    // shortcut: keeps only the first unreadable copy of each key; enough while a newer build is the only cause.
+    private static func keepUnreadable(_ key: String, _ defaults: UserDefaults) {
+        let backup = key + ".unreadable"
+        if defaults.object(forKey: backup) == nil { defaults.set(defaults.data(forKey: key), forKey: backup) }
     }
 }

@@ -42,10 +42,12 @@ struct ItemList<Top: View>: View {
     var filterName: String? = nil   // the filter's label as the colour key shows it ("Coursework", "Moodle", …)
     var search = ""
     var noInterests = false
+    var loading = false
     let top: Top
 
     @Environment(RoleStore.self) private var store
     @AppStorage("collapsedSections") private var collapsed = ""   // section titles, one per line
+    @State private var unapplying: Item?   // the row whose application you asked to remove
     private let cal = Calendar.current
 
     var body: some View {
@@ -61,12 +63,12 @@ struct ItemList<Top: View>: View {
                 let dayItems = sorted(items.filter { $0.date.map { cal.isDate($0, inSameDayAs: day) } ?? false })
                 Section {
                     if dayItems.isEmpty { Text("Nothing on this day").foregroundStyle(.secondary) }
-                    ForEach(dayItems) { ItemRow(item: $0, tab: tab) }
+                    ForEach(dayItems) { ItemRow(item: $0, tab: tab, unapplying: $unapplying) }
                 } header: {
                     HStack {
                         Text(day, format: .dateTime.weekday(.wide).day().month(.wide))
                         Spacer()
-                        Button("Show all") { withAnimation(.smooth) { selectedDay = nil } }.glassButton().controlSize(.small)
+                        Button("Show all") { withAnimation(motion(.smooth)) { selectedDay = nil } }.glassButton().controlSize(.small)
                     }
                 }
             } else if items.isEmpty {
@@ -77,14 +79,8 @@ struct ItemList<Top: View>: View {
                     // Anything due in under 72 hours is pinned above the normal sections (not repeated below).
                     let urgent = items.filter(urgentItem)
                     let rest = items.filter { !urgentItem($0) }
-                    if !urgent.isEmpty {
-                        Section {
-                            ForEach(sorted(urgent)) { ItemRow(item: $0, tab: tab) }
-                        } header: {
-                            Label("Urgent: due in under 72 hours (\(urgent.count))", systemImage: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.red)
-                        }
-                    }
+                    // The header already says urgent, so its rows don't repeat the red badge.
+                    section("Urgent: due in under 72 hours", urgent, icon: "exclamationmark.triangle.fill", urgent: true)
                     section("Coursework", rest.filter { $0.kind.isCoursework })
                     section("Spring weeks", rest.filter { $0.kind == .spring })
                     section("Internships", rest.filter { !$0.kind.isCoursework && $0.kind != .spring })
@@ -94,14 +90,24 @@ struct ItemList<Top: View>: View {
                         let rows = items.filter { i in i.appliedID.flatMap { store.applied[$0]?.currentStage } == stage }
                         if !rows.isEmpty {
                             Section {
-                                ForEach(rows) { ItemRow(item: $0, tab: tab) }
+                                ForEach(rows) { ItemRow(item: $0, tab: tab, unapplying: $unapplying) }
                             } header: { Label("\(stage.rawValue) (\(rows.count))", systemImage: stage.icon) }
                         }
                     }
                 case .hidden:
-                    Section("Hidden roles (\(items.count))") { ForEach(sorted(items)) { ItemRow(item: $0, tab: tab) } }
+                    Section("Hidden roles (\(items.count))") { ForEach(sorted(items)) { ItemRow(item: $0, tab: tab, unapplying: $unapplying) } }
                 }
             }
+        }
+        // Taking an application back deletes its stage and notes, so it's never one click. Here, not on the row:
+        // a dialog attached to a List row never shows on macOS.
+        .confirmationDialog("Remove this application?", isPresented: Binding(get: { unapplying != nil }, set: { if !$0 { unapplying = nil } }),
+                            presenting: unapplying) { item in
+            Button("Remove application", role: .destructive) {
+                withAnimation(motion(.smooth)) { store.removeApplied(item.appliedID ?? item.opening?.id ?? "") }
+            }
+        } message: { item in
+            Text("\(item.title) moves back to your lists. Its stage and your notes are deleted. You can't undo this.")
         }
     }
 
@@ -110,6 +116,7 @@ struct ItemList<Top: View>: View {
             return "No matches for \u{201C}\(search.trimmingCharacters(in: .whitespaces))\u{201D}" + (filter == nil ? "." : " in \(filterName ?? filter!.rawValue).")
         }
         if let filter { return "Nothing in \(filterName ?? filter.rawValue) here." }
+        if loading { return "Loading your deadlines and roles…" }
         switch tab {
         case .open: return noInterests ? "No role types chosen. Pick some under Settings → Roles to show." : "Nothing to show yet."
         case .starred: return "No starred roles. Click the star on a role to keep it here."
@@ -118,45 +125,49 @@ struct ItemList<Top: View>: View {
         }
     }
 
-    /// A section whose header collapses it; which ones are collapsed is remembered.
-    @ViewBuilder private func section(_ title: String, _ rows: [Item]) -> some View {
+    /// A section whose header collapses it; which ones are collapsed is remembered for each tab.
+    @ViewBuilder private func section(_ title: String, _ rows: [Item], icon: String? = nil, urgent: Bool = false) -> some View {
         if !rows.isEmpty {
-            let open = !collapsed.split(separator: "\n").contains(Substring(title))
+            let key = "\(tab.rawValue)/\(title)"
+            let open = !collapsed.split(separator: "\n").contains(Substring(key))
             Section {
-                if open { ForEach(sorted(rows)) { ItemRow(item: $0, tab: tab) } }
+                if open { ForEach(sorted(rows)) { ItemRow(item: $0, tab: tab, unapplying: $unapplying, showUrgent: !urgent) } }
             } header: {
                 Button {
                     var set = Set(collapsed.split(separator: "\n").map(String.init))
-                    if open { set.insert(title) } else { set.remove(title) }
-                    withAnimation(.smooth(duration: 0.3)) { collapsed = set.sorted().joined(separator: "\n") }
+                    if open { set.insert(key) } else { set.remove(key) }
+                    withAnimation(motion(.smooth(duration: 0.3))) { collapsed = set.sorted().joined(separator: "\n") }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "chevron.right")
                             .rotationEffect(.degrees(open ? 90 : 0))
                             .font(.caption.weight(.bold))
+                        if let icon { Image(systemName: icon) }
                         Text("\(title) (\(rows.count))")
                         Spacer()
                     }
+                    .foregroundStyle(urgent ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(title), \(rows.count) items, \(open ? "expanded" : "collapsed")")
+                .accessibilityLabel("\(title), \(itemCount(rows.count)), \(open ? "expanded" : "collapsed")")
                 .accessibilityHint(open ? "Collapse section" : "Expand section")
             }
         }
     }
+
+    private func itemCount(_ n: Int) -> String { n == 1 ? "1 item" : "\(n) items" }
 
     private func urgentItem(_ i: Item) -> Bool {
         if let d = i.deadline, store.submitted.contains(d.id) { return false }
         return i.date.map { isUrgent($0, now: .now, dateOnly: i.dateOnly) } ?? false
     }
 
-    /// Starred roles first, then dated items soonest first, then undated ones in feed order.
+    /// Dated items soonest first, then undated ones in feed order. Not starred first: a row that jumped to the top
+    /// when starred put the next click on a different role.
     private func sorted(_ rows: [Item]) -> [Item] {
-        func starred(_ i: Item) -> Bool { i.opening.map { store.starred.contains($0.id) } ?? false }
-        return rows.enumerated().sorted { a, b in
+        rows.enumerated().sorted { a, b in
             let (x, y) = (a.element, b.element)
-            if starred(x) != starred(y) { return starred(x) }
             switch (x.date, y.date) {
             case let (dx?, dy?) where dx != dy: return dx < dy
             case (_?, nil): return true
@@ -170,6 +181,8 @@ struct ItemList<Top: View>: View {
 struct ItemRow: View {
     let item: Item
     let tab: Tab
+    @Binding var unapplying: Item?   // set to ask the list to confirm removing this row's application
+    var showUrgent = true
     @Environment(RoleStore.self) private var store
 
     var body: some View {
@@ -179,12 +192,12 @@ struct ItemRow: View {
                 HStack(spacing: 6) {
                     title.layoutPriority(1)
                     if let location = item.location, !location.isEmpty {
-                        Text("| \(location)").foregroundStyle(.secondary).lineLimit(1)
+                        Text("| \(location)").foregroundStyle(.secondary).lineLimit(1).accessibilityLabel(location)
                     }
                 }
                 if let detail = item.detail {
                     Text(detail).font(.subheadline)
-                        .foregroundStyle(item.kind.isCoursework ? AnyShapeStyle(.indigo) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(item.kind.isCoursework ? AnyShapeStyle(item.kind.color) : AnyShapeStyle(.secondary))
                 }
                 if let notes = item.appliedID.flatMap({ store.applied[$0]?.notes }) {
                     Text(notes).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
@@ -197,23 +210,30 @@ struct ItemRow: View {
                     .font(smallFont)
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(Capsule().fill(item.kind.color.opacity(0.18)))
-                    if !submitted, let date = item.date, isUrgent(date, now: .now, dateOnly: item.dateOnly) {
+                    if showUrgent, !submitted, let date = item.date, isUrgent(date, now: .now, dateOnly: item.dateOnly) {
                         Label("Urgent", systemImage: "exclamationmark.triangle.fill")
                             .font(smallFont)
                             .foregroundStyle(.white)
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Capsule().fill(.red))
+                            .background(Capsule().fill(Color(light: 0xB91C1C, dark: 0xDC2626)))   // white text readable on it
                     }
                     if let date = item.date {
                         Text(dateText(date, weekday: true, time: !item.dateOnly))
                             .font(smallFont)
-                            .foregroundStyle(dateColor(date, now: .now))
+                            .foregroundStyle(dateColor(date, now: .now, dateOnly: item.dateOnly))
                     } else if let note = item.note {
                         Text(note).font(smallFont).foregroundStyle(.secondary)
                     }
                     if let id = item.appliedID, let a = store.applied[id] {
                         StageMenu(id: id, stage: a.currentStage)
                         NotesButton(id: id, notes: a.notes ?? "")
+                    }
+                    if item.deadline == nil, let applyURL {
+                        Link(destination: applyURL) { Label("Apply", systemImage: "arrow.up.forward.app") }
+                            .glassButton()
+                            .controlSize(.small)
+                            .font(smallFont)
+                            .help("Open the application page")
                     }
                     if let d = item.deadline, let url = d.pageURL {
                         Link(destination: url) { Label("Open in \(d.site.rawValue)", systemImage: "arrow.up.forward.square") }
@@ -236,7 +256,7 @@ struct ItemRow: View {
 
     /// Company name. For roles with somewhere to go, it's a menu: the application page, then OA and interview questions.
     @ViewBuilder private var title: some View {
-        let text = Text(item.title).font(.body.weight(.semibold))
+        let text = Text(item.title).font(.body.weight(.semibold)).lineLimit(1)
         if applyURL == nil && item.prepLinks.isEmpty {
             text.strikethrough(submitted).foregroundStyle(submitted ? .secondary : .primary)
         } else {
@@ -257,7 +277,7 @@ struct ItemRow: View {
             .menuStyle(.button)
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
-            .fixedSize()
+            .fixedSize(horizontal: false, vertical: true)   // long names cut short instead of pushing into the buttons
             .help("Apply, online test questions or interview questions for \(item.title)")
             .accessibilityHint("Shows links for this company")
         }
@@ -268,7 +288,7 @@ struct ItemRow: View {
     /// Star / applied / hide buttons for roles; a submitted tick for coursework.
     @ViewBuilder private var actions: some View {
         if let d = item.deadline {
-            Button { withAnimation(.bouncy) { store.toggleSubmitted(d.id) } } label: {
+            Button { withAnimation(motion(.bouncy)) { store.toggleSubmitted(d.id) } } label: {
                 Label(submitted ? "Submitted" : "Mark as submitted",
                       systemImage: submitted ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(submitted ? Color.green : .secondary)
@@ -281,22 +301,22 @@ struct ItemRow: View {
         } else if let o = item.opening, tab != .applied {
             HStack(spacing: 8) {
                 if tab == .hidden {
-                    Button("Unhide") { withAnimation(.smooth) { store.setHidden(o.id, false) } }.glassButton()
+                    Button("Unhide") { withAnimation(motion(.smooth)) { store.setHidden(o.id, false) } }.glassButton()
                 } else {
                     let starred = store.starred.contains(o.id)
-                    Button { withAnimation(.bouncy) { store.toggleStar(o.id) } } label: {
+                    Button { withAnimation(motion(.bouncy)) { store.toggleStar(o.id) } } label: {
                         Label(starred ? "Unstar" : "Star", systemImage: starred ? "star.fill" : "star")
                             .foregroundStyle(starred ? Color.yellow : .secondary)
                     }
                     .help(starred ? "Starred: click to unstar" : "Star this role to keep it in the Starred tab")
                     let applied = store.applied[o.id] != nil
-                    Button { withAnimation(.smooth) { store.toggleApplied(o) } } label: {
+                    Button { if applied { unapplying = item } else { withAnimation(motion(.smooth)) { store.toggleApplied(o) } } } label: {
                         Label(applied ? "Applied" : "Mark as applied",
                               systemImage: applied ? "paperplane.fill" : "paperplane")
                             .foregroundStyle(applied ? Color.green : .secondary)
                     }
                     .help(applied ? "Applied: click to undo" : "I've applied: move this role to the Applied tab")
-                    Button { withAnimation(.smooth) { store.setHidden(o.id, true) } } label: {
+                    Button { withAnimation(motion(.smooth)) { store.setHidden(o.id, true) } } label: {
                         Label("Hide", systemImage: "eye.slash").foregroundStyle(.secondary)
                     }
                     .help("Hide this role (find it again in the Hidden tab)")
@@ -306,11 +326,11 @@ struct ItemRow: View {
             .font(.title3)
             .contentTransition(.symbolEffect(.replace))
             .glassIconButton()
-        } else if let id = item.appliedID {
-            Button { withAnimation(.smooth) { store.removeApplied(id) } } label: {
-                Label("Applied — click to undo", systemImage: "paperplane.fill").foregroundStyle(.green)
+        } else if item.appliedID != nil {
+            Button { unapplying = item } label: {
+                Label("Applied: click to remove the application", systemImage: "paperplane.fill").foregroundStyle(.green)
             }
-            .help("Applied: click to undo")
+            .help("Applied: click to remove this application")
             .labelStyle(.iconOnly)
             .font(.title3)
             .contentTransition(.symbolEffect(.replace))
@@ -323,12 +343,16 @@ struct ItemRow: View {
         if let d = item.deadline {
             Button(submitted ? "Mark as not submitted" : "Mark as submitted") { store.toggleSubmitted(d.id) }
             if let url = d.pageURL { Link("Open in \(d.site.rawValue)", destination: url) }
+        } else if item.appliedID != nil {   // before `opening`: Applied rows have one too
+            Button("Remove application…") { unapplying = item }
         } else if let o = item.opening {
             Button(store.starred.contains(o.id) ? "Unstar" : "Star") { store.toggleStar(o.id) }
-            Button(store.applied[o.id] != nil ? "Mark as not applied" : "Mark as applied") { store.toggleApplied(o) }
+            if store.applied[o.id] != nil {
+                Button("Remove application…") { unapplying = item }
+            } else {
+                Button("Mark as applied") { store.toggleApplied(o) }
+            }
             Button(store.hidden.contains(o.id) ? "Unhide" : "Hide") { store.setHidden(o.id, !store.hidden.contains(o.id)) }
-        } else if let id = item.appliedID {
-            Button("Mark as not applied") { store.removeApplied(id) }
         }
     }
 }
@@ -343,7 +367,7 @@ struct StageMenu: View {
 
     var body: some View {
         Menu {
-            Picker("Stage", selection: Binding(get: { stage }, set: { s in withAnimation(.smooth) { store.setStage(id, s) } })) {
+            Picker("Stage", selection: Binding(get: { stage }, set: { s in withAnimation(motion(.smooth)) { store.setStage(id, s) } })) {
                 ForEach(AppliedRole.Stage.allCases) { Label($0.rawValue, systemImage: $0.icon).tag($0) }
             }
             .pickerStyle(.inline)
@@ -379,18 +403,34 @@ struct NotesButton: View {
         .popover(isPresented: $editing) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Notes").font(.headline)
-                TextField("Who you spoke to, interview dates, questions they asked…", text: $draft, axis: .vertical)
-                    .lineLimit(4...12)
-                    .textFieldStyle(.roundedBorder)
+                // A text editor, not a text field: in a field Return ends the edit instead of starting a new line.
+                TextEditor(text: $draft)
+                    .font(.body)
+                    .scrollContentBackground(.hidden)
+                    .padding(4)
+                    .frame(height: 140)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary.opacity(0.5)))
+                    .overlay(alignment: .topLeading) {
+                        if draft.isEmpty {
+                            Text("Who you spoke to, interview dates, questions they asked…")
+                                .foregroundStyle(.tertiary).padding(.horizontal, 9).padding(.vertical, 4).allowsHitTesting(false)
+                        }
+                    }
                 HStack {
+                    Text("⌘↩ saves").font(smallFont).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Cancel") { editing = false }
-                    Button("Save") { store.setNotes(id, draft.trimmingCharacters(in: .whitespacesAndNewlines)); editing = false }
-                        .keyboardShortcut(.defaultAction)
+                    Button("Cancel") { draft = notes; editing = false }
+                    Button("Save") { editing = false }
+                        .keyboardShortcut(.return, modifiers: .command)   // plain Return starts a new line
                 }
             }
             .padding()
             .frame(width: 340)
+            // Clicking outside the box closes it too: keep what was typed (only Cancel throws it away).
+            .onDisappear {
+                let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                if text != notes { store.setNotes(id, text) }
+            }
         }
     }
 }

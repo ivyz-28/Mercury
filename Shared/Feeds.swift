@@ -26,6 +26,7 @@ struct Deadline: Identifiable {
     var uid = ""         // Moodle: "<event id>@<moodle address>"; Canvas: "event-assignment-<id>"
     var site = CourseSite.moodle
     var link: URL? = nil // the event's own web page, when the feed gives one (Canvas does)
+    var start: Date? = nil   // the calendar's own start; `date` differs for all-day and midnight deadlines (see ICS.parse)
 
     /// Where "Open in Moodle/Canvas" goes: the event's own page if the feed gave one, else Moodle's calendar for that day,
     /// where each event has a "Go to activity" button to the submission page.
@@ -35,7 +36,7 @@ struct Deadline: Identifiable {
         guard site == .moodle, let at = uid.firstIndex(of: "@") else { return nil }
         var c = URLComponents(string: "https://" + uid[uid.index(after: at)...] + "/calendar/view.php")
         c?.queryItems = [URLQueryItem(name: "view", value: "day"),
-                         URLQueryItem(name: "time", value: String(Int(date.timeIntervalSince1970)))]
+                         URLQueryItem(name: "time", value: String(Int((start ?? date).timeIntervalSince1970)))]
         return c?.url
     }
 
@@ -69,35 +70,45 @@ enum ICS {
         }
 
         var out: [Deadline] = []
-        var inEvent = false
+        var inEvent = false, inAlarm = false   // an alarm inside an event has its own SUMMARY, which isn't the title
         var summary = "", uid = ""
         var course: String?
         var link: URL?
         var start: Date?
-        var allDay = false
+        var allDay = false, repeating = false, cancelled = false
 
         for line in lines {
-            if line == "BEGIN:VEVENT" {
-                inEvent = true; summary = ""; uid = ""; course = nil; link = nil; start = nil; allDay = false
+            switch line.trimmingCharacters(in: .whitespaces).uppercased() {
+            case "BEGIN:VEVENT":
+                inEvent = true; inAlarm = false; summary = ""; uid = ""; course = nil; link = nil; start = nil
+                allDay = false; repeating = false; cancelled = false
                 continue
-            }
-            if line == "END:VEVENT" {
-                if let start {
-                    // Keyed on the UID so a moved due date keeps its submitted tick. Recurring events share a UID,
-                    // so for those (and events with no UID) the start time is part of the identity: see below.
-                    let id = "\(uid.isEmpty ? summary : uid)|\(start.timeIntervalSince1970)"
-                    // An all-day deadline is due by the end of its day, not at midnight before it.
+            case "BEGIN:VALARM": inAlarm = true; continue
+            case "END:VALARM": inAlarm = false; continue
+            case "END:VEVENT":
+                if inEvent, let start, !cancelled {
+                    // Keyed on the UID so a moved due date keeps its submitted tick. The dates of a repeating event
+                    // share one UID, so theirs adds the start time. Decided per event, not by how many dates the
+                    // export happens to list, so a tick never moves when other dates come and go.
+                    let id = uid.isEmpty || repeating ? "\(uid.isEmpty ? summary : uid)|\(start.timeIntervalSince1970)" : uid
+                    // An all-day deadline is due by the end of its day. One due at exactly midnight is due the night
+                    // before: show it as 23:59 that day, not "12:00 am" on the next.
+                    let t = Calendar.current.dateComponents([.hour, .minute, .second], from: start)
+                    let midnight = !allDay && t.hour == 0 && t.minute == 0 && t.second == 0
                     out.append(Deadline(id: id, title: summary, course: course,
-                                        date: allDay ? endOfDay(start) : start, allDay: allDay, uid: uid,
-                                        link: link))
+                                        date: allDay ? endOfDay(start) : midnight ? start.addingTimeInterval(-1) : start,
+                                        allDay: allDay, uid: uid, link: link, start: start))
                 }
                 inEvent = false
                 continue
+            default:
+                break
             }
-            guard inEvent, let colon = line.firstIndex(of: ":") else { continue }
+            guard inEvent, !inAlarm, let colon = line.firstIndex(of: ":") else { continue }
 
-            // "DTSTART;VALUE=DATE:2026..." -> key "DTSTART"
-            let key = line[..<colon].split(separator: ";").first.map { String($0) } ?? ""
+            // "DTSTART;TZID=Europe/London:2026..." -> key "DTSTART", parameter "TZID=Europe/London"
+            let parts = line[..<colon].split(separator: ";")
+            let key = parts.first.map { $0.uppercased() } ?? ""
             let value = String(line[line.index(after: colon)...])
 
             switch key {
@@ -105,41 +116,55 @@ enum ICS {
             case "CATEGORIES": course = unescape(value)
             case "UID":        uid = value
             case "URL":        link = URL(string: value).flatMap { $0.scheme == "https" ? $0 : nil }   // web pages only
-            case "DTSTART":    start = parseDate(value); allDay = !value.contains("T")
+            case "DTSTART":
+                let zone = parts.dropFirst().first { $0.uppercased().hasPrefix("TZID=") }
+                    .flatMap { TimeZone(identifier: $0.dropFirst(5).trimmingCharacters(in: CharacterSet(charactersIn: "\""))) }
+                start = parseDate(value, zone: zone); allDay = !value.uppercased().contains("T")
+            case "RRULE", "RECURRENCE-ID": repeating = true
+            case "STATUS":     cancelled = value.uppercased() == "CANCELLED"
             default:           break
             }
         }
-        // A UID used by only one start time is stable on its own; drop the time from those IDs.
-        let startsPerUID = Dictionary(grouping: out.filter { !$0.uid.isEmpty }, by: \.uid).mapValues { Set($0.map(\.date)).count }
+        // shortcut: a repeating event shows only the date the export lists (no RRULE expansion, EXDATE ignored);
+        // Moodle and Canvas list every date as its own event, so expand RRULE only if another calendar needs it.
+        // A UID listed at several times without being marked repeating (a broken export) still shows each one.
+        let startsPerUID = Dictionary(grouping: out.filter { !$0.uid.isEmpty && $0.id == $0.uid }, by: \.uid)
+            .mapValues { Set($0.map(\.date)).count }
         return out.map { d in
-            guard startsPerUID[d.uid] == 1 else { return d }
+            guard (startsPerUID[d.uid] ?? 0) > 1 else { return d }
             var d = d
-            d.id = d.uid
+            d.id = "\(d.uid)|\(d.start!.timeIntervalSince1970)"
             return d
         }
     }
 
+    /// One pass, so an escaped backslash followed by "n" (\\n in the file) stays a backslash and an "n".
     private static func unescape(_ s: String) -> String {
-        s.replacingOccurrences(of: "\\n", with: " ")
-         .replacingOccurrences(of: "\\N", with: " ")
-         .replacingOccurrences(of: "\\,", with: ",")
-         .replacingOccurrences(of: "\\;", with: ";")
-         .replacingOccurrences(of: "\\\\", with: "\\")
+        var out = "", escaped = false
+        for ch in s {
+            if escaped { out.append(ch == "n" || ch == "N" ? " " : ch); escaped = false }
+            else if ch == "\\" { escaped = true }
+            else { out.append(ch) }
+        }
+        return out
     }
 
-    private static func parseDate(_ v: String) -> Date? {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        if v.hasSuffix("Z") {
-            f.timeZone = TimeZone(identifier: "UTC")
-            f.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
-        } else if v.contains("T") {
-            // shortcut: floating / TZID times are read as device-local time; fine unless you travel.
-            f.dateFormat = "yyyyMMdd'T'HHmmss"
-        } else {
-            f.dateFormat = "yyyyMMdd"   // all-day event
-        }
-        return f.date(from: v)
+    /// "20270110T235900Z" (UTC), "20270110T2359" (seconds left out), "20270110" (all day), in the event's own time
+    /// zone (TZID) or this Mac's. Read from the digits rather than with a DateFormatter: no formatter per event
+    /// (slow on big calendars), and safe while several calendars load at once. Impossible days (30 Feb) give nil.
+    static func parseDate(_ v: String, zone: TimeZone? = nil) -> Date? {
+        let v = v.trimmingCharacters(in: .whitespaces).uppercased()
+        let halves = v.split(separator: "T", omittingEmptySubsequences: false)
+        let day = halves[0], time = halves.count > 1 ? halves[1].prefix { $0.isASCII && $0.isNumber } : ""
+        guard day.count == 8, day.allSatisfy({ $0.isASCII && $0.isNumber }), halves.count <= 2,
+              halves.count == 1 || [4, 6].contains(time.count) else { return nil }
+        func number(_ s: Substring, _ from: Int, _ length: Int) -> Int { Int(s.dropFirst(from).prefix(length))! }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = v.hasSuffix("Z") ? TimeZone(identifier: "UTC")! : zone ?? Calendar.current.timeZone
+        var c = DateComponents(year: number(day, 0, 4), month: number(day, 4, 2), day: number(day, 6, 2))
+        guard c.isValidDate(in: cal) else { return nil }   // checked before the time: 02:30 on the day the clocks go forward is still a time
+        if !time.isEmpty { (c.hour, c.minute, c.second) = (number(time, 0, 2), number(time, 2, 2), time.count == 6 ? number(time, 4, 2) : 0) }
+        return cal.date(from: c)
     }
 }
 
@@ -180,14 +205,22 @@ func loadDeadlines(urlString: String?, deadlinesOnly: Bool) async -> (events: [D
     var seenLinks = Set<String>()
     let links = calendarLinks(urlString).filter { seenLinks.insert($0).inserted }   // the same link pasted twice loads once
     guard !links.isEmpty else { return ([], noCalendarMessage) }
-    let results = await withTaskGroup(of: (events: [Deadline], message: String?).self) { group in
-        for link in links { group.addTask { await loadCalendar(link, deadlinesOnly: deadlinesOnly) } }
+    let results = await withTaskGroup(of: (host: String, events: [Deadline], message: String?).self) { group in
+        for link in links {
+            group.addTask {
+                let r = await loadCalendar(link, deadlinesOnly: deadlinesOnly)
+                return (feedURL(link)?.host ?? "", r.events, r.message)
+            }
+        }
         return await group.reduce(into: []) { $0.append($1) }
     }
     var seenMessages = Set<String>(), seenEvents = Set<String>()
     let messages = results.compactMap(\.message).filter { seenMessages.insert($0).inserted }
-    // Overlapping exports (two Moodle ranges, say) repeat the same events: keep one of each.
-    let events = results.flatMap(\.events).filter { seenEvents.insert($0.id).inserted }.sorted { $0.date < $1.date }
+    // Overlapping exports (two Moodle ranges, say) repeat the same events: keep one of each. Per site, since two
+    // Canvas schools can both have an "event-assignment-12".
+    // shortcut: submitted ticks are still keyed without the site; add it (with a move of old ticks) if two schools ever clash.
+    let events = results.flatMap { r in r.events.map { (r.host, $0) } }
+        .filter { seenEvents.insert("\($0.0)|\($0.1.id)").inserted }.map(\.1).sorted { $0.date < $1.date }
     return (events, messages.isEmpty ? nil : messages.joined(separator: " "))
 }
 
@@ -237,7 +270,9 @@ enum FeedCache {
 
 /// Everything after the download: also used by the debug test gallery.
 func parseDeadlines(_ data: Data, deadlinesOnly: Bool, now: Date, site: CourseSite = .moodle) -> (events: [Deadline], message: String?) {
-    guard let text = String(data: data, encoding: .utf8), text.contains("BEGIN:VCALENDAR") else {
+    // Lenient: a stray non-UTF-8 byte becomes "�" instead of emptying the whole calendar.
+    let text = String(decoding: data, as: UTF8.self)
+    guard text.contains("BEGIN:VCALENDAR") else {
         return ([], "\(site.rawValue) didn't return a calendar. Copy the link again and paste it.")
     }
     var seen = Set<String>()
@@ -252,7 +287,7 @@ func parseDeadlines(_ data: Data, deadlinesOnly: Bool, now: Date, site: CourseSi
                 // Only split when both halves are real ("[]", a title that is only "[X]", or nested brackets stay as typed).
                 if !title.isEmpty, !course.isEmpty, !course.contains("["), !course.contains("]"), !title.contains("[") {
                     d = Deadline(id: d.id, title: title, course: course,
-                                 date: d.date, allDay: d.allDay, uid: d.uid, site: site, link: d.link)
+                                 date: d.date, allDay: d.allDay, uid: d.uid, site: site, link: d.link, start: d.start)
                 }
             }
             return d
@@ -325,7 +360,7 @@ extension Opening {
 }
 
 /// Decodes one list entry without failing the whole list.
-private struct Lenient<T: Decodable>: Decodable {
+struct Lenient<T: Decodable>: Decodable {
     let value: T?
     init(from decoder: Decoder) throws { value = try? T(from: decoder) }
 }
@@ -336,7 +371,8 @@ func loadOpenings(urlString: String?, keyword: String?) async -> (openings: [Ope
     guard let url = feedURL(urlString) else {
         return ([], noFeedMessage)
     }
-    return await FeedCache.load(url, offline: "Couldn't reach the internships list.", broken: "The internships list link didn't work. Copy it again from the README.") {
+    return await FeedCache.load(url, offline: "Couldn't reach the internships list.",
+                                broken: "The internships list link didn't work. Copy the link again and paste it in Settings.") {
         parseOpenings($0, keyword: keyword, now: Date.now)
     }
 }
@@ -345,7 +381,7 @@ func loadOpenings(urlString: String?, keyword: String?) async -> (openings: [Ope
 func parseOpenings(_ data: Data, keyword: String?, now: Date) -> (openings: [Opening], message: String?) {
     // One bad entry (a typo in manual.json, say) is skipped; the rest still show.
     guard let entries = try? JSONDecoder().decode([Lenient<Opening>].self, from: data) else {
-        return ([], "The internships list link doesn't point to a list of roles. Copy it again from the README.")
+        return ([], "The internships list link doesn't point to a list of roles. Copy the link again and paste it in Settings.")
     }
     let all = entries.compactMap(\.value)
     if all.isEmpty && !entries.isEmpty { return ([], "None of the \(entries.count) roles in the internships list could be read.") }
@@ -397,7 +433,7 @@ enum ItemKind: String, CaseIterable, Identifiable {
 
     var color: Color {
         switch self {
-        case .moodle:      .indigo   // not red: red means Urgent
+        case .moodle:      Color(light: 0x5856D6, dark: 0x8E8CF0)   // indigo, lighter in dark mode; not red: red means Urgent
         case .canvas:      .brown
         case .spring:      .purple
         case .quant:       .green
@@ -501,15 +537,23 @@ extension Opening {
         if any(["law", "legal", "solicitor", "solicitors", "barrister", "pupillage", "paralegal", "compliance"])
             || pair("training", "contract") { return .law }
         if any(["consulting", "consultancy", "consultant"]) { return .consulting }   // "Technology consulting" isn't Software
+        if pair("computer", "vision") { return .ai }   // before Software, which "computer" alone means
         if any(["software", "swe", "developer", "developers", "technology", "tech", "cyber", "cybersecurity", "devops",
-                "frontend", "backend", "web", "computing", "computer"]) { return .software }
-        if any(["ai", "ml", "data", "artificial"]) || pair("machine", "learning") { return .ai }
-        if any(["hardware", "electronics", "electrical", "embedded", "fpga", "asic"]) { return .hardware }
+                "frontend", "backend", "web", "computing", "computer"]) || pair("data", "engineer") || pair("data", "engineering") {
+            return .software
+        }
+        // "AI governance" or "AI policy" is a policy role that mentions AI.
+        if any(["ai", "artificial"]) && any(["policy", "governance", "ethics", "regulation"]) { return .policy }
+        // Not "data" alone: a Data Analyst or a Data Centre Technician isn't an AI role.
+        if any(["ai", "ml", "artificial", "nlp", "llm", "llms"]) || pair("machine", "learning") || pair("deep", "learning")
+            || pair("data", "science") || pair("data", "scientist") || pair("data", "scientists") || pair("prompt", "engineer")
+            || pair("prompt", "engineering") { return .ai }
+        if any(["hardware", "electronics", "electrical", "embedded", "fpga", "asic", "robotics"]) { return .hardware }
         if any(["product"]) { return .product }
         if any(["marketing", "advertising", "brand", "relations", "pr"]) { return .marketing }   // before "public" and "strategy"
         if any(["policy", "government", "parliament", "parliamentary", "politics", "political"])
             || pair("civil", "service") || pair("public", "sector") || pair("public", "affairs") { return .policy }
-        if any(["consulting", "consultancy", "consultant", "strategy"]) { return .consulting }
+        if words.contains("strategy") { return .consulting }   // the other consulting words matched above
         if any(["banking", "bank", "finance", "financial", "investment", "markets", "accounting", "accountancy", "accountant",
                 "audit", "insurance", "actuarial", "asset", "wealth", "equity", "hedge", "tax", "economics"]) { return .banking }
         if any(["charity", "charities", "nonprofit", "ngo", "volunteering", "humanitarian"])
@@ -545,16 +589,36 @@ func endOfDay(_ date: Date) -> Date {
 }
 
 /// Words for search, cut the same way for what you type and for the text searched: lowercased, accents dropped,
-/// split at anything but letters, digits, + and # (so "C++" and "C#" stay words, and "AI/ML" is "ai" + "ml").
+/// split at anything but letters, digits and + # & . (so "C++", "C#", "S&P" and ".NET" stay words, and "AI/ML" is
+/// "ai" + "ml"). A "." or "&" at a word's end, or on its own ("Ernst & Young"), is dropped.
 func searchTokens(_ s: String) -> [String] {
     s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-        .split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "+" || $0 == "#") }).map(String.init)
+        .split(whereSeparator: { !($0.isLetter || $0.isNumber || "+#&.".contains($0)) })
+        .map { word in
+            var w = Substring(word)
+            while w.last == "." || w.last == "&" { w = w.dropLast() }
+            while w.first == "&" { w = w.dropFirst() }
+            return String(w)
+        }
+        .filter { $0.contains { $0.isLetter || $0.isNumber } }
 }
 
+/// Short forms people type for words the feed spells out.
+private let searchAliases = ["swe": "software", "sde": "software"]
+
 /// Every word of `query` starts a word of `text`, so "ai" finds AI roles but not "trainee", and "lon" finds London.
+/// The text also counts by its pieces, so "js" finds "Node.js" and ".NET" or "net" finds "ASP.NET" (what you type
+/// stays whole, so "S&P" doesn't turn into "s" and "p").
 func matchesSearch(_ query: String, in text: String) -> Bool {
-    let words = searchTokens(text)
-    return searchTokens(query).allSatisfy { q in words.contains { $0.hasPrefix(q) } }
+    let words = searchTokens(text).flatMap { w -> [String] in
+        guard w.contains(where: { $0 == "." || $0 == "&" }) else { return [w] }
+        return [w] + w.split(whereSeparator: { $0 == "." || $0 == "&" }).map(String.init)
+            + w.indices.filter { w[$0] == "." }.map { String(w[$0...]) }
+    }
+    return searchTokens(query).allSatisfy { q in
+        let alias = searchAliases[q]
+        return words.contains { $0.hasPrefix(q) || alias.map($0.hasPrefix) == true }
+    }
 }
 
 /// Whole calendar days from today to `date` (0 = today, 1 = tomorrow).
@@ -579,8 +643,12 @@ func dateText(_ date: Date, weekday: Bool = false, time: Bool = false, now: Date
     return date.formatted(style)
 }
 
-/// Colour for a date by calendar day: red today or tomorrow, orange within a week, otherwise teal.
-func dateColor(_ date: Date, now: Date) -> Color {
-    let days = daysUntil(date, now: now)
-    return days <= 1 ? .red : days <= 6 ? .orange : .teal
+/// Colour for a date: red when urgent (under 72 hours, the same rule as the Urgent badge) or past, orange within a
+/// week, otherwise teal. Orange and teal are darker in light mode, so small dates stay readable.
+func dateColor(_ date: Date, now: Date, dateOnly: Bool = false) -> Color {
+    if date < now || isUrgent(date, now: now, dateOnly: dateOnly) { return .red }
+    return daysUntil(date, now: now) <= 6 ? weekColor : laterColor
 }
+/// Made once, not per row and redraw. `weekColor` is also the "Roles closing this week" card's.
+let weekColor = Color(light: 0xC2410C, dark: 0xFF9F0A)
+private let laterColor = Color(light: 0x0F766E, dark: 0x40C8E0)

@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 // MARK: - Toolbar pieces
 
@@ -18,7 +19,7 @@ struct FilterMenu: View {
         } label: {
             Label(filter.map { names[$0] ?? $0.rawValue } ?? "Everything",
                   systemImage: filter == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-                .foregroundStyle(filter.map { names[$0] == nil ? $0.color : .indigo } ?? .secondary)
+                .foregroundStyle(filter.map(\.color) ?? .secondary)
         }
         .help(filter.map { "Showing only \(names[$0] ?? $0.rawValue)" } ?? "Show everything")
     }
@@ -31,16 +32,11 @@ struct SettingsView: View {
     @AppStorage("appearance") private var appearance = "system"
     @AppStorage(Reminders.key, store: SharedStore.defaults) private var reminderLead = 0
     @Environment(\.dismiss) private var dismiss
+    @State private var notificationsBlocked = false
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    GlassTabBar(options: [.init(value: "system", title: "Match system", icon: "circle.lefthalf.filled"),
-                                          .init(value: "light", title: "Light", icon: "sun.max"),
-                                          .init(value: "dark", title: "Dark", icon: "moon")],
-                                selection: $appearance)
-                } header: { Text("Appearance") }
                 Section {
                     // Label hidden: the macOS form otherwise shows the example link beside the real one.
                     TextField("Course calendar links", text: $moodleURL, prompt: Text("https://…/calendar/export_execute.php?…"), axis: .vertical)
@@ -48,7 +44,7 @@ struct SettingsView: View {
                         .labelsHidden()
                 } header: { Text("Course calendar links") } footer: {
                     Text("One link per line (or separated by spaces), from Moodle, Canvas or both. Keep them private.\n"
-                         + "Moodle: Calendar → Export calendar → Get calendar URL.\n"
+                         + "Moodle: Calendar → Export calendar → All courses → Get calendar URL.\n"
                          + "Canvas: Calendar → Calendar Feed → copy the link.")
                 }
                 Section {
@@ -56,8 +52,16 @@ struct SettingsView: View {
                         ForEach(Reminders.choices, id: \.seconds) { Text($0.name).tag($0.seconds) }
                     }
                 } header: { Text("Coursework reminders") } footer: {
-                    Text("A notification before each Moodle or Canvas deadline you haven't ticked as submitted. "
-                         + "The first time, your Mac asks whether Mercury may send notifications: click Allow.")
+                    if notificationsBlocked && reminderLead > 0 {
+                        Text("Notifications are turned off for Mercury, so no reminders will show. Turn them on in "
+                             + "System Settings → Notifications → Mercury.").foregroundStyle(.orange)
+                    } else {
+                        Text("A notification before each Moodle or Canvas deadline you haven't ticked as submitted. "
+                             + "The first time, your Mac asks whether Mercury may send notifications: click Allow.")
+                    }
+                }
+                .task(id: reminderLead) {
+                    notificationsBlocked = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
                 }
                 Section {
                     TextField("Internships list link", text: $feedURL, prompt: Text("https://gist.githubusercontent.com/…/raw/openings.json"))
@@ -70,6 +74,12 @@ struct SettingsView: View {
                 }
                 Section { kindToggles(ItemKind.stem) } header: { allNone("STEM", ItemKind.stem) }
                 Section { kindToggles(ItemKind.nonSTEM) } header: { allNone("Non-STEM", ItemKind.nonSTEM) }
+                Section {
+                    GlassTabBar(options: [.init(value: "system", title: "Match system", icon: "circle.lefthalf.filled"),
+                                          .init(value: "light", title: "Light", icon: "sun.max"),
+                                          .init(value: "dark", title: "Dark", icon: "moon")],
+                                selection: $appearance)
+                } header: { Text("Appearance") }
             }
             .formStyle(.grouped)
             .navigationTitle("Settings")
@@ -111,8 +121,8 @@ struct SettingsView: View {
             Button(all ? "None" : "All") {
                 interestsRaw = Interests.encode(all ? interests.subtracting(kinds) : interests.union(kinds))
             }
-            .buttonStyle(.borderless)
-            .font(.caption)
+            .glassButton()
+            .controlSize(.small)
         }
     }
 }

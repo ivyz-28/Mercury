@@ -1,9 +1,8 @@
 import Foundation
-import WidgetKit
 
 /// Links roles to two kinds of prep page, one per stage of the process:
 /// online-assessment questions (the step right after applying) and interview questions (LeetCode problems asked
-/// by that company). The app shows each as its own button; a widget row opens one, so it takes the earlier stage.
+/// by that company). The app shows each as its own button under the company name.
 enum OALinks {
     struct Source {
         let name: String          // button title in the app
@@ -30,12 +29,12 @@ enum OALinks {
     static let kinds: Set<ItemKind> = [.software, .ai, .quant]
 
     private static let dateKey = "oa.fetchedAt"
+    private static let triedKey = "oa.triedAt"
     /// Words dropped before matching: "JPMorgan Chase & Co." and "J.P. Morgan" both become "jpmorgan".
     private static let suffixes: Set<String> = ["inc", "corp", "corporation", "llc", "ltd", "limited", "plc", "group",
                                                 "holdings", "co", "chase", "the", "company"]
 
     /// Company folder names per source (same order as `sources`), cached in the shared store.
-    /// The app refreshes them; widgets only read them.
     static var cached: [[String]] { sources.map { SharedStore.defaults.stringArray(forKey: $0.key) ?? [] } }
 
     /// Every prep page for a role, in process order (OA, then interview) (empty if the type doesn't fit or no repo has the company).
@@ -48,11 +47,6 @@ enum OALinks {
                   let url = URL(string: source.page(slug)) else { return nil }
             return PrepLink(name: source.name, icon: source.icon, url: url)
         }
-    }
-
-    /// The single page a widget row opens: the earliest stage there is a page for.
-    static func first(firm: String, kind: ItemKind, companies: [[String]] = cached) -> PrepLink? {
-        links(firm: firm, kind: kind, companies: companies).first
     }
 
     /// Normalised name → folder name for each source, built once per company list instead of on every lookup
@@ -86,6 +80,10 @@ enum OALinks {
         let d = SharedStore.defaults
         if let last = d.object(forKey: dateKey) as? Date, Date.now.timeIntervalSince(last) < 86400,
            !cached.contains(where: \.isEmpty) { return }
+        // A list that stays empty (GitHub down, the repo gone) is retried hourly, not at every reload:
+        // GitHub allows 60 requests an hour without a login.
+        if let tried = d.object(forKey: triedKey) as? Date, Date.now.timeIntervalSince(tried) < 3600 { return }
+        d.set(Date.now, forKey: triedKey)
         var changed = false
         for source in sources {
             var request = URLRequest(url: URL(string: source.apiURL)!, timeoutInterval: 15)
@@ -98,9 +96,6 @@ enum OALinks {
             d.set(names, forKey: source.key)
             changed = true
         }
-        if changed {
-            d.set(Date.now, forKey: dateKey)
-            WidgetCenter.shared.reloadAllTimelines()
-        }
+        if changed { d.set(Date.now, forKey: dateKey) }   // widgets don't show these, so no widget reload
     }
 }

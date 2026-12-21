@@ -239,6 +239,7 @@ struct DeadlinesView: View {
     }
 
     private func content(limit: Int, threeLine: Bool) -> some View {
+        let upcoming = self.upcoming   // filtered once per draw
         let offset = scrollOffset(kind: widgetStateKey("MoodleDeadlines", family), count: upcoming.count, limit: limit,
                                   override: pageOverride.map { $0 * limit })
         return VStack(alignment: .leading, spacing: 6) {
@@ -274,7 +275,7 @@ struct DeadlinesView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    // Colour key: bar = Moodle (red) or Canvas (brown), indigo = course, date colour = how soon it is due.
+    // Colour key: bar and course = Moodle (indigo) or Canvas (brown), date colour = how soon it is due.
     private func row(_ d: Deadline, threeLine: Bool) -> some View {
         HStack(alignment: .top, spacing: 7) {
             RoundedRectangle(cornerRadius: 1.5).fill(d.site.kind.color).frame(width: 3)
@@ -287,13 +288,13 @@ struct DeadlinesView: View {
                         .layoutPriority(1)
                     if !small, let course = d.course {
                         Text("·").foregroundStyle(.tertiary)
-                        Text(course).foregroundStyle(.indigo).lineLimit(1)
+                        Text(course).foregroundStyle(d.site.kind.color).lineLimit(1)
                     }
                 }
                 if threeLine {
                     // Small has room for the course on its own line.
                     Text(d.course ?? d.date.formatted(.relative(presentation: .named)))
-                        .foregroundStyle(d.course == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.indigo))
+                        .foregroundStyle(d.course == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(d.site.kind.color))
                         .lineLimit(1)
                 }
             }
@@ -332,7 +333,7 @@ struct OpeningsView: View {
     }
     private var starredOnly: Bool { starredOnlyOverride ?? currentStarredOnly(stateKey) }
     private var stateKey: String { widgetStateKey("InternshipOpenings", family) }
-    /// Hidden and applied roles left out; starred roles first, otherwise the feed's order.
+    /// Hidden and applied roles left out; newest first, hand-added roles at the top.
     private var shown: [Opening] {
         let interests = interests   // read the shared setting once, not per role
         return entry.openings.enumerated()
@@ -358,6 +359,7 @@ struct OpeningsView: View {
     }
 
     private func content(limit: Int, threeLine: Bool) -> some View {
+        let shown = self.shown   // filtered and sorted once per draw, not at each of its five uses below
         let offset = scrollOffset(kind: stateKey, count: shown.count, limit: limit,
                                   override: pageOverride.map { $0 * limit })
         return VStack(alignment: .leading, spacing: 6) {
@@ -414,17 +416,18 @@ struct OpeningsView: View {
                             .font(.system(size: 8, weight: .heavy))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 3).padding(.vertical, 1)
-                            .background(Capsule().fill(.green))
+                            .background(Capsule().fill(Color(hex: 0x15803D)))   // dark enough for white text
                             .fixedSize()
                             .accessibilityLabel("Posted in the last day")
                     }
                     Text(o.displayFirm).font(WidgetStyle.rowTitle).lineLimit(1).layoutPriority(1)
                     if let place = o.shortLocation {
                         Text("| \(place)").foregroundStyle(.secondary).lineLimit(1)   // location gives way first
+                            .accessibilityLabel(place)
                     }
                     if !small {
                         Spacer(minLength: 4)
-                        Text(o.kind.rawValue).foregroundStyle(o.kind.color).lineLimit(1)
+                        Text(o.kind.rawValue).foregroundStyle(.secondary).lineLimit(1)   // the bar carries the colour; pale type colours were unreadable as text
                     }
                 }
                 if threeLine {
@@ -455,7 +458,7 @@ struct OpeningsView: View {
         Text(o.closes.map { "Closes " + dateText($0, now: entry.date) }
              ?? o.posted.map { "Posted " + dateText($0, now: entry.date) }
              ?? "Rolling")
-            .foregroundStyle(o.closes.map { dateColor($0, now: entry.date) } ?? .secondary)
+            .foregroundStyle(o.closes.map { dateColor($0, now: entry.date, dateOnly: true) } ?? .secondary)
             .lineLimit(1)
     }
 }

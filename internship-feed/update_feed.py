@@ -14,6 +14,7 @@ Run `python3 update_feed.py --self-test` to check the filtering logic.
 """
 import base64
 import datetime as dt
+from itertools import islice
 import json
 import os
 import re
@@ -53,6 +54,11 @@ PER_TYPE = 40
 STUDENT_TITLE = re.compile(r"\b(intern|interns|internship|internships|placement|placements|vacation scheme|spring week|"
                            r"summer analyst|insight|work experience|year in industry|industrial placement|undergraduate|"
                            r"summer scheme)\b", re.I)   # not bare "student": "Student Support Officer" is a staff job
+# Staff jobs that run internships, not internships: "Supported Internships Manager", "Placement Coordinator".
+STAFF_TITLE = re.compile(r"\b(supported internships?|(internships?|placements?) (manager|co-?ordinator|officer|lead|tutor|"
+                         r"supervisor|advisor|adviser|mentor|coach|administrator|assistant))\b", re.I)
+# Job boards that post other firms' roles under their own name (the real firm isn't in the data).
+JOB_BOARDS = {"efinancialcareers"}
 # ---------------------------------------------------------------------------------------
 
 # Whole words only, so "RBC Embark" isn't caught by "MBA" and "Mastercard" isn't caught by "Master".
@@ -61,8 +67,8 @@ EXCLUDED = re.compile(r"\b(" + "|".join(map(re.escape, EXCLUDE_TITLE_WORDS)) + r
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def fetch_json(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "internship-feed"})
+def fetch_json(url, headers=None):
+    req = urllib.request.Request(url, headers={"User-Agent": "internship-feed", **(headers or {})})
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.load(r)
 
@@ -76,6 +82,8 @@ def keep(listing, today):
     if not (listing.get("active") and listing.get("is_visible")):
         return False
     if listing.get("category") not in CATEGORIES:
+        return False
+    if (listing.get("company_name") or "").strip().lower() in JOB_BOARDS:
         return False
     if not any(k in loc for loc in listing.get("locations", []) for k in LOCATION_KEYWORDS):
         return False
@@ -109,10 +117,7 @@ def to_opening(listing):
 def reed_search(key, keywords):
     q = urllib.parse.urlencode({"keywords": keywords, "resultsToTake": 100})
     auth = base64.b64encode(f"{key}:".encode()).decode()        # key as the user name, empty password
-    req = urllib.request.Request(f"https://www.reed.co.uk/api/1.0/search?{q}",
-                                 headers={"Authorization": f"Basic {auth}", "User-Agent": "internship-feed"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.load(r).get("results", [])
+    return fetch_json(f"https://www.reed.co.uk/api/1.0/search?{q}", {"Authorization": f"Basic {auth}"}).get("results", [])
 
 
 def reed_date(s):
@@ -124,8 +129,9 @@ def reed_date(s):
 
 
 def job_board_openings(search, today):
-    """Student roles for each group in JOB_SEARCHES. `search(keywords)` returns Reed results (swapped in self-test)."""
-    out, seen = [], set()
+    """Student roles for each group in JOB_SEARCHES, and how many searches failed.
+    `search(keywords)` returns Reed results (swapped in self-test)."""
+    out, seen, failed = [], set(), 0
     for kind, queries in JOB_SEARCHES.items():
         kept = 0
         for keywords in queries:
@@ -133,12 +139,14 @@ def job_board_openings(search, today):
                 results = search(keywords)
             except Exception as e:   # one failed search shouldn't stop the rest of the feed
                 print(f"Reed search {keywords!r} failed: {e}", file=sys.stderr)
+                failed += 1
                 continue
             before = kept
             for r in results:
                 title = (r.get("jobTitle") or "").strip()
                 firm = (r.get("employerName") or "").strip()
-                if not (title and firm and STUDENT_TITLE.search(title)) or EXCLUDED.search(title):
+                if (not (title and firm and STUDENT_TITLE.search(title)) or EXCLUDED.search(title) or STAFF_TITLE.search(title)
+                        or firm.lower() in JOB_BOARDS):
                     continue
                 place = (r.get("locationName") or "").strip()
                 closes = reed_date(r.get("expirationDate"))
@@ -156,7 +164,7 @@ def job_board_openings(search, today):
                             "url": r.get("jobUrl") or (f"https://www.reed.co.uk/jobs/{r['jobId']}" if r.get("jobId") else "")})
             # Shows in the Actions log, so a thin search is easy to spot and reword.
             print(f"Reed {keywords!r}: {len(results)} results, {kept - before} kept", file=sys.stderr)
-    return out
+    return out, failed
 
 
 def fetch_listings(today, fetch=fetch_json):
@@ -182,31 +190,55 @@ def safe_opening(listing, today):
 
 
 def valid_manual(m, today):
-    """A manual.json entry needs a firm and a role; dates must be yyyy-MM-dd or empty. Bad ones are logged and skipped."""
-    if not isinstance(m, dict) or not str(m.get("firm") or "").strip() or not str(m.get("role") or "").strip():
-        print(f"manual.json: skipped an entry without a firm or role: {m!r}", file=sys.stderr)
+    """A manual.json entry needs a firm and a role (text); dates must be "yyyy-mm-dd" text or empty, the only form
+    the app reads. Bad entries are logged and skipped."""
+    def text(v):
+        return isinstance(v, str) and v.strip()
+    if not isinstance(m, dict) or not text(m.get("firm")) or not text(m.get("role")):
+        print(f"manual.json: skipped an entry without a firm or role (as text): {m!r}", file=sys.stderr)
         return None
     m = dict(m)
     for key in ("closes", "posted"):
-        if not m.get(key):
+        if m.get(key) in (None, ""):
             m[key] = None     # "" means no date; the app reads null as rolling
             continue
         try:
-            dt.date.fromisoformat(str(m[key]))
+            if not (isinstance(m[key], str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", m[key])):
+                raise ValueError
+            dt.date.fromisoformat(m[key])   # also rejects 2027-02-29
         except ValueError:
-            print(f"manual.json: skipped {m['firm']!r}: {key} {m[key]!r} isn't yyyy-mm-dd", file=sys.stderr)
+            print(f"manual.json: skipped {m['firm']!r}: {key} {m[key]!r} isn't \"yyyy-mm-dd\"", file=sys.stderr)
             return None
     if m["closes"] and m["closes"] < today.isoformat():
         return None           # deadline passed
     return m
 
 
+def same_role(o):
+    """The same role posted under two links (or twice by the source) shows once; two cities are two rows."""
+    return tuple(str(o.get(k) or "").strip().lower() for k in ("firm", "role", "location"))
+
+
 def build(listings, manual, today, extra=()):
+    seen = set()
+    def first(rows):   # lazy, so a row is only marked seen once it's actually kept
+        return (o for o in rows if not ((k := same_role(o)) in seen or seen.add(k)))
+    still_open = list(first(m for m in (valid_manual(m, today) for m in manual) if m))
     auto = [(o, l.get("date_posted")) for l in listings if (o := safe_opening(l, today))]
     auto.sort(key=lambda p: p[1] if isinstance(p[1], (int, float)) else 0, reverse=True)
-    openings = [o for o, _ in auto[:MAX_ITEMS]]
-    still_open = [m for m in (valid_manual(m, today) for m in manual) if m]
-    return still_open + openings + list(extra)
+    # Duplicates removed before the cap, so they don't push roles out; a role cut by the cap can still come from Reed.
+    openings = list(islice(first(o for o, _ in auto), MAX_ITEMS))
+    return still_open + openings + list(first(extra))
+
+
+def source_problem(listings, kept_auto, reed_failed, reed_searches):
+    """Why the new feed shouldn't replace the published one, or None. A source that broke (changed format, all
+    searches failed) would otherwise shrink the shared list to whatever the other sources still found."""
+    if listings and not kept_auto:
+        return f"SimplifyJobs returned {len(listings)} listings but none could be used (format change?)"
+    if reed_searches and reed_failed == reed_searches:
+        return f"all {reed_searches} Reed searches failed"
+    return None
 
 
 def upload(content, gist_id, token):
@@ -237,6 +269,7 @@ def self_test():
     assert not keep({**base, "title": "Quant Researcher PhD Intern"}, today)
     assert not keep({**base, "terms": ["Summer 2026"]}, today)      # last summer's role
     assert keep({**base, "terms": ["N/A"]}, today)
+    assert not keep({**base, "company_name": "eFinancialCareers"}, today)   # a job board, not the firm
     newer = {**base, "company_name": "B", "date_posted": 1798000000}
     manual = [{"firm": "M", "role": "Spring week", "closes": "2027-01-10"},
               {"firm": "Old", "role": "Spring week", "closes": "2026-12-01"}]
@@ -266,7 +299,8 @@ def self_test():
         if keywords == "legal internship":
             raise OSError("boom")                       # one failing search is skipped, the rest still run
         return fake if keywords == "engineering internship" else []
-    got = job_board_openings(search, today)
+    got, failed = job_board_openings(search, today)
+    assert failed == 1
     assert len(calls) == sum(len(q) for q in JOB_SEARCHES.values()), calls
     assert got[0] == {"firm": "Arup", "role": "Summer Engineering Internship", "type": "Engineering internship",
                       "location": "London, UK", "closes": "2027-01-15", "posted": "2026-12-01", "url": "https://x/1"}, got[0]
@@ -281,7 +315,9 @@ def self_test():
     broken = [{**base, "company_name": "Good"}, {**base, "company_name": None, "title": None}, {**base, "date_posted": "x"},
               {"active": True, "is_visible": True, "category": "Quant", "locations": ["London, UK"], "title": "No firm"}]
     bad_manual = [{"firm": "Ok", "role": "Spring week", "closes": ""}, {"role": "No firm"}, {"firm": "X", "role": "Y", "closes": "10/01/2027"},
-                  {"firm": "", "role": "Empty firm"}, "not an object"]
+                  {"firm": "", "role": "Empty firm"}, "not an object",
+                  {"firm": "Num", "role": "R", "closes": 20270110}, {"firm": "Basic", "role": "R", "closes": "20270110"},
+                  {"firm": "Leap", "role": "R", "closes": "2027-02-29"}, {"firm": 123, "role": "R"}]
     out = build(broken, bad_manual, today)
     assert [o["firm"] for o in out] == ["Ok", "Good"], out   # bad date_posted, no title, no firm: skipped
     assert out[0]["closes"] is None
@@ -296,6 +332,23 @@ def self_test():
     assert ["2028" in asked[0], "2027" in asked[1]] == [True, True], asked
     asked.clear(); fetch_listings(dt.date(2027, 6, 30), fake_fetch)
     assert len(asked) == 1 and "Summer2027" in asked[0], asked
+    # Duplicates (same firm, role and place under another link) show once, and don't count towards the cap.
+    dup = [{**base, "url": "https://a"}, {**base, "url": "https://b", "date_posted": 1796000000},
+           {**base, "locations": ["Leeds, UK"], "url": "https://c"}]
+    assert [o["url"] for o in build(dup, [], today)] == ["https://a", "https://c"]
+    assert len(build(many + [{**base, "company_name": "C0", "date_posted": 1}] * 3, [], today)) == MAX_ITEMS
+    cut = {**base, "company_name": "Late", "date_posted": 1}    # oldest, so past the cap
+    assert build(many + [cut], [], today, [{"firm": "Late", "role": cut["title"], "location": "London, UK"}])[-1]["firm"] == "Late"
+    # Staff jobs and job-board names stay out.
+    staff = [{"jobTitle": "Supported Internships Manager", "employerName": "Council"},
+             {"jobTitle": "Placement Coordinator", "employerName": "Uni"},
+             {"jobTitle": "Markets Summer Internship", "employerName": "eFinancialCareers"},
+             {"jobTitle": "Marketing Assistant Intern", "employerName": "Brand Co"}]
+    got, _ = job_board_openings(lambda k: staff if k == "marketing internship" else [], today)
+    assert [o["firm"] for o in got] == ["Brand Co"], got
+    # A broken source stops the upload instead of shrinking the feed.
+    assert source_problem([base], [], 0, 0) and source_problem([], [], 21, 21)
+    assert source_problem([base], [base], 20, 21) is None and source_problem([], [], 0, 0) is None
     print("self-test OK")
 
 
@@ -306,9 +359,15 @@ def main():
     listings = fetch_listings(today)
     manual_path = os.path.join(HERE, "manual.json")
     manual = json.load(open(manual_path)) if os.path.exists(manual_path) else []
+    if not isinstance(manual, list):
+        sys.exit("manual.json must be a list of roles ([...]); leaving the gist unchanged.")
     reed_key = os.environ.get("REED_API_KEY")
-    extra = job_board_openings(lambda k: reed_search(reed_key, k), today) if reed_key else []
+    extra, reed_failed = job_board_openings(lambda k: reed_search(reed_key, k), today) if reed_key else ([], 0)
     print(f"Reed: {len(extra)} roles" if reed_key else "Reed: no key set, skipped", file=sys.stderr)
+    kept_auto = [o for l in listings if (o := safe_opening(l, today))]
+    problem = source_problem(listings, kept_auto, reed_failed, sum(map(len, JOB_SEARCHES.values())) if reed_key else 0)
+    if problem:
+        sys.exit(f"{problem}; leaving the gist unchanged.")
     openings = build(listings, manual, today, extra)
     if not openings:
         # Never overwrite a working feed with an empty one (e.g. the source changed format).

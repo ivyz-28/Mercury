@@ -21,6 +21,47 @@ final class ICSTests: XCTestCase {
         XCTAssertEqual(Set(events.map(\.id)).count, 2)
     }
 
+    /// A repeating event's ID doesn't depend on how many of its dates the export lists, so a tick never moves.
+    func testRepeatingEventKeepsItsIDWhenOtherDatesComeAndGo() {
+        func repeating(_ start: String) -> String {
+            "BEGIN:VEVENT\r\nUID:r@m\r\nRECURRENCE-ID:\(start)\r\nSUMMARY:Quiz closes\r\nDTSTART:\(start)\r\nEND:VEVENT\r\n"
+        }
+        let both = ICS.parse(calendar(repeating("20990110T100000Z") + repeating("20990117T100000Z")))
+        let second = ICS.parse(calendar(repeating("20990117T100000Z")))
+        XCTAssertEqual(both.last?.id, second.first?.id)
+    }
+
+    func testParserEdgeCases() {
+        let text = calendar("""
+        BEGIN:VEVENT\r\nuid:a\r\nsummary:Lowercase keys is due\r\ndtstart:20990110T1000\r\nEND:VEVENT\r\n\
+        BEGIN:VEVENT\r\nUID:b\r\nSUMMARY:Real title\r\nDTSTART;TZID=America/New_York:20990110T120000\r\n\
+        BEGIN:VALARM\r\nSUMMARY:Alarm text\r\nEND:VALARM\r\nEND:VEVENT\r\n\
+        BEGIN:VEVENT\r\nUID:c\r\nSUMMARY:Cancelled\r\nSTATUS:CANCELLED\r\nDTSTART:20990110T100000Z\r\nEND:VEVENT\r\n\
+        BEGIN:VEVENT\r\nUID:d\r\nSUMMARY:No such day\r\nDTSTART;VALUE=DATE:20990230\r\nEND:VEVENT\r\n\
+        BEGIN:VEVENT\r\nUID:e\r\nSUMMARY:Back\\\\nslash\\, and\\nline\r\nDTSTART:20990110T100000Z\r\nEND:VEVENT\r\n
+        """)
+        let events = Dictionary(uniqueKeysWithValues: ICS.parse(text).map { ($0.uid, $0) })
+        XCTAssertEqual(Set(events.keys), ["a", "b", "e"])            // cancelled and impossible dates left out
+        XCTAssertEqual(events["a"]?.title, "Lowercase keys is due")  // lowercase keys, time without seconds
+        XCTAssertEqual(events["b"]?.title, "Real title")             // not the alarm's text
+        XCTAssertEqual(events["b"]?.date, ICS.parseDate("20990110T170000Z"))   // New York time, not this Mac's
+        XCTAssertEqual(events["e"]?.title, "Back\\nslash, and line")
+    }
+
+    func testMidnightDeadlineShowsTheNightBefore() {
+        let d = ICS.parse(calendar(event("m", "Essay is due", ":20990111T000000"))).first!
+        let cal = Calendar.current
+        XCTAssertEqual(cal.component(.day, from: d.date), 10)
+        XCTAssertEqual(d.id, "m")
+        XCTAssertEqual(d.start.map { cal.component(.day, from: $0) }, 11)   // Moodle's day view still opens the right day
+    }
+
+    func testABadByteDoesNotEmptyTheCalendar() {
+        var data = Data(calendar(event("x", "Caf\u{E9} quiz closes", ":20990110T100000Z")).utf8)
+        data.append(0xE9)   // a Latin-1 byte on its own
+        XCTAssertEqual(parseDeadlines(data, deadlinesOnly: true, now: .now).events.count, 1)
+    }
+
     func testFoldedLinesAndEscapes() {
         let text = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:f\r\nSUMMARY:Folded\r\n  title\\, done\r\nDTSTART:20990110T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         XCTAssertEqual(ICS.parse(text).first?.title, "Folded title, done")
@@ -84,6 +125,15 @@ final class FeedTests: XCTestCase {
         XCTAssertFalse(matchesSearch("C++", in: "Cambridge Intern"))
         XCTAssertFalse(matchesSearch("ai", in: "Retail trainee"))
         XCTAssertTrue(matchesSearch("zur", in: "Zürich Insurance"))
+        XCTAssertTrue(matchesSearch("SWE", in: "Software Engineer Intern"))
+        XCTAssertTrue(matchesSearch(".NET", in: ".NET Developer Intern"))
+        XCTAssertFalse(matchesSearch(".NET", in: "Neural Networks Intern"))
+        XCTAssertTrue(matchesSearch("S&P", in: "S&P Global Intern"))
+        XCTAssertFalse(matchesSearch("S&P", in: "Software Platform Intern"))
+        XCTAssertTrue(matchesSearch("js", in: "Node.js Developer"))
+        XCTAssertTrue(matchesSearch(".NET", in: "ASP.NET Developer"))
+        XCTAssertTrue(matchesSearch("net", in: "ASP.NET Developer"))
+        XCTAssertTrue(matchesSearch("jpmorgan", in: "J.P. Morgan \(OALinks.normalize("J.P. Morgan"))"))
     }
 
     func testPostedInTheLastSevenDays() {
@@ -111,6 +161,17 @@ final class ClassifierTests: XCTestCase {
         XCTAssertEqual(kind("Spring week"), .spring)
         XCTAssertEqual(kind("Data Science Internship"), .ai)
         XCTAssertEqual(kind(nil), .other)
+    }
+
+    func testDataAloneIsNotAI() {
+        XCTAssertEqual(kind("Policy Intern (AI governance)"), .policy)
+        XCTAssertEqual(kind("Graduate Data Analyst - Markets"), .banking)
+        XCTAssertEqual(kind("Data Centre Technician"), .other)
+        XCTAssertEqual(kind("Computer Vision Intern"), .ai)
+        XCTAssertEqual(kind("Prompt Engineer"), .ai)
+        XCTAssertEqual(kind("NLP Research Intern"), .ai)
+        XCTAssertEqual(kind("Robotics Intern"), .hardware)
+        XCTAssertEqual(kind("AI/ML/Data internship"), .ai)
     }
 
     func testReedRolesGoByTitle() {
@@ -160,6 +221,45 @@ final class RoleStoreTests: XCTestCase {
         store.migrate([role])
         XCTAssertEqual(store.starred, [role.id])
     }
+
+    private func applied(_ id: String, stage: String, notes: String) -> String {
+        #"{"id":"\#(id)","firm":"F","role":"R","kind":"Quant","appliedOn":700000000,"stage":"\#(stage)","notes":"\#(notes)"}"#
+    }
+
+    func testMigrationNeverReplacesANewerApplication() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "mercury.tests.\(UUID())"))
+        let role = Opening(firm: "F", role: "R", type: nil, closes: Opening.dayFormat.date(from: "2099-01-01"), posted: nil, url: "https://x")
+        let json = "{\"\(role.legacyID)\":\(applied(role.legacyID, stage: "Applied", notes: "old")),"
+            + "\"\(role.id)\":\(applied(role.id, stage: "Offer", notes: "new"))}"
+        defaults.set(Data(json.utf8), forKey: "roles.applied")
+        let store = RoleStore(defaults: defaults)
+        store.migrate([role])
+        XCTAssertEqual(store.applied[role.id]?.currentStage, .offer)
+        XCTAssertEqual(store.applied[role.id]?.notes, "new")
+    }
+
+    func testAnApplicationThisBuildCantReadIsKept() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "mercury.tests.\(UUID())"))
+        // A stage from a newer build, and an entry missing its firm.
+        let json = #"{"a":\#(applied("a", stage: "Rejected", notes: "n")),"b":{"id":"b"}}"#
+        defaults.set(Data(json.utf8), forKey: "roles.applied")
+        let store = RoleStore(defaults: defaults)
+        XCTAssertEqual(store.applied.count, 1)
+        store.toggleApplied(Opening(firm: "G", role: "R", type: nil, closes: nil, posted: nil, url: "https://g"))
+        let reloaded = RoleStore(defaults: defaults)
+        XCTAssertEqual(reloaded.applied["a"]?.stage, "Rejected")            // unknown stage survives a save
+        XCTAssertEqual(reloaded.applied["G|R|https://g"]?.url, "https://g")
+        XCTAssertEqual(defaults.data(forKey: "roles.applied.unreadable"), Data(json.utf8))   // the unreadable entry is kept aside
+    }
+
+    func testOnlyTheAppMovesOldSettings() throws {
+        let old = try XCTUnwrap(UserDefaults(suiteName: "mercury.tests.\(UUID())"))
+        old.set(try JSONEncoder().encode(Set(["real"])), forKey: "roles.starred")
+        let test = RoleStore(defaults: try XCTUnwrap(UserDefaults(suiteName: "mercury.tests.\(UUID())")))
+        XCTAssertTrue(test.starred.isEmpty)   // the test-data store starts empty
+        let app = RoleStore(defaults: try XCTUnwrap(UserDefaults(suiteName: "mercury.tests.\(UUID())")), moveFrom: old)
+        XCTAssertEqual(app.starred, ["real"])
+    }
 }
 
 final class ReminderTests: XCTestCase {
@@ -171,9 +271,24 @@ final class ReminderTests: XCTestCase {
     func testOnePerUnsubmittedDeadlineWhoseTimeIsAhead() {
         let plans = Reminders.plan([due("a", hours: 30), due("b", hours: 2), due("c", hours: 50), due("d", hours: 40)],
                                    submitted: ["c"], lead: 86400, now: now)
-        XCTAssertEqual(plans.map(\.id), ["deadline.a", "deadline.d"])   // b's time has passed, c is submitted
-        XCTAssertEqual(plans.first?.title, "Due tomorrow: Lab report")
-        XCTAssertEqual(plans.first?.fireDate, now.addingTimeInterval(6 * 3600))
+        XCTAssertEqual(plans.map(\.id), ["deadline.b", "deadline.a", "deadline.d"])   // c is submitted
+        XCTAssertEqual(plans[1].title, "Due tomorrow: Lab report")
+        XCTAssertEqual(plans[1].fireDate, now.addingTimeInterval(6 * 3600))
+    }
+
+    /// Due inside the reminder window already: remind now, but only once.
+    func testLateReminderFiresOnce() {
+        let first = Reminders.plan([due("b", hours: 2)], submitted: [], lead: 86400, now: now)
+        XCTAssertEqual(first.first?.fireDate, now)
+        XCTAssertEqual(first.first?.title, "Due in 2 hours: Lab report")
+        XCTAssertTrue(Reminders.plan([due("b", hours: 2)], submitted: [], lead: 86400, now: now, sent: [first[0].record]).isEmpty)
+    }
+
+    /// Switching from "1 hour before" to "1 day before" when the day's reminder time has passed: remind now.
+    func testNewLeadTimeIsANewReminder() {
+        let hourly = Reminders.plan([due("b", hours: 20)], submitted: [], lead: 3600, now: now)
+        let daily = Reminders.plan([due("b", hours: 20)], submitted: [], lead: 86400, now: now, sent: [hourly[0].record])
+        XCTAssertEqual(daily.first?.fireDate, now)
     }
 
     func testOffAndNonDeadlines() {

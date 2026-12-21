@@ -40,8 +40,8 @@ struct Provider: AppIntentTimelineProvider {
         // One entry now, plus one at each upcoming deadline, so passed items drop off without a refetch.
         let dates = [Date.now] + r.events.prefix(8).map(\.date)
         let entries = dates.map { DeadlinesEntry(date: $0, events: r.events, message: r.message) }
-        let retry: TimeInterval = r.message == nil ? 30 * 60 : 10 * 60
-        return Timeline(entries: entries, policy: .after(Date.now.addingTimeInterval(retry)))
+        // Every 30 minutes, also after an error: retrying every 10 used up WidgetKit's daily refresh allowance.
+        return Timeline(entries: entries, policy: .after(Date.now.addingTimeInterval(30 * 60)))
     }
 }
 

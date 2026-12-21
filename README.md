@@ -20,9 +20,12 @@ A free Mac app for students. Works with Moodle and Canvas.</p>
 - **Search** by company, role, city or course.
 - **Track your progress.** Star roles, hide ones you don't want, mark applications as sent and
   tick off assignments once submitted. Move each application through **Applied → Online test →
-  Interview → Offer**, with your own notes.
+  Interview → Offer**, with your own notes. Changed your mind? Click the green **Applied** button and
+  confirm. This deletes the stage and your notes for good.
 - **Reminders.** Get a notification an hour, three hours or a day before coursework is due
-  (Settings → Coursework reminders).
+  (Settings → Coursework reminders). If a deadline appears or moves when it's already that close, you
+  get one reminder straight away. For all-day deadlines, the count starts from 9am that day. If
+  Settings shows an orange note, turn notifications on in **System Settings → Notifications → Mercury**.
 - **Get ready for interviews.** Click a company's name to open its application page, its
   online-assessment questions or its interview questions.
 
@@ -174,6 +177,8 @@ The [`internship-feed`](internship-feed) folder has a script that rebuilds your 
 4. Optionally add a **variable** called `LOCATIONS`, e.g. `London, Cambridge, UK`. The default is
    the whole UK.
 5. Open **Actions → Update internship feed → Run workflow**. After that it runs by itself.
+
+If one of the sources breaks, that run stops and your list stays as it was. Check the **Actions** page to see why.
 
 Keep the token and key in the repository's secrets only, never in a file.
 

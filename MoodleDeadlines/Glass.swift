@@ -2,6 +2,15 @@ import SwiftUI
 
 // Liquid Glass (macOS 26 / iOS 26). Older systems get the closest plain style, since the app still runs on macOS 14.
 
+/// The animation, or none when Reduce Motion is on (System Settings → Accessibility → Display).
+func motion(_ animation: Animation) -> Animation? {
+    #if os(macOS)
+    NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : animation
+    #else
+    UIAccessibility.isReduceMotionEnabled ? nil : animation
+    #endif
+}
+
 extension View {
     /// Capsule glass button that reacts to presses; bordered on older systems.
     @ViewBuilder func glassButton(prominent: Bool = false) -> some View {
@@ -43,7 +52,7 @@ struct GlassTabBar<Value: Hashable>: View {
             ForEach(options) { option in
                 let selected = option.value == (pillAt ?? selection)
                 Button {
-                    withAnimation(.bouncy(duration: 0.4, extraBounce: 0.12)) {
+                    withAnimation(motion(.bouncy(duration: 0.4, extraBounce: 0.12))) {
                         pillAt = option.value
                         selection = option.value
                     }
@@ -73,7 +82,7 @@ struct GlassTabBar<Value: Hashable>: View {
         .padding(3)
         .background { track }
         .onChange(of: selection) { _, new in   // changed from elsewhere: follow it
-            if new != pillAt { withAnimation(.bouncy(duration: 0.4)) { pillAt = new } }
+            if new != pillAt { withAnimation(motion(.bouncy(duration: 0.4))) { pillAt = new } }
         }
     }
 

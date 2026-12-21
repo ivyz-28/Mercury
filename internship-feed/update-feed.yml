@@ -5,9 +5,14 @@ on:
     - cron: "17 */6 * * *"   # every 6 hours (UTC)
   workflow_dispatch:          # adds a "Run workflow" button for manual runs
 
+concurrency:                  # a manual run and a scheduled one never upload at the same time
+  group: update-feed
+  cancel-in-progress: false
+
 jobs:
   update:
     runs-on: ubuntu-latest
+    timeout-minutes: 15         # a hung download fails the run instead of holding it for 6 hours
     steps:
       - uses: actions/checkout@v4
       - run: python3 update_feed.py --self-test

@@ -7,8 +7,12 @@ Builds `openings.json` for the Mercury app and uploads it to a GitHub gist every
   300 roles, newest first. PhD, Master's, MBA and apprenticeship roles are left out.
 - **Every other field (optional):** with a Reed API key, the updater also searches UK internships on reed.co.uk in
   engineering, research, banking and finance, consulting, law, policy, charity, media and marketing (up to 40 each,
-  13 searches a run). Get a key at reed.co.uk/developers/jobseeker, then add it as the repository secret `REED_API_KEY`
+  21 searches a run). Get a key at reed.co.uk/developers/jobseeker, then add it as the repository secret `REED_API_KEY`
   (Settings → Secrets and variables → Actions). Without it this step is skipped.
+- **Left out:** roles posted by the job board eFinancialCareers (the real firm isn't named), staff jobs that run
+  internships (e.g. "Placement Coordinator"), and repeats of the same firm, role and place.
+- **Safety stop:** if SimplifyJobs stops sending usable roles, or every Reed search fails, the run stops and the gist keeps
+  its last good list.
 - **Your own roles:** anything in `manual.json` is added at the top and dropped after its closing date.
 
 ## Adding roles by hand (`manual.json`)
@@ -20,8 +24,8 @@ Builds `openings.json` for the Mercury app and uploads it to a GitHub gist every
 ]
 ```
 
-`firm` and `role` are required; an entry without them, or with a date that isn't `yyyy-mm-dd`, is skipped (the rest
-still load). `"closes": ""` means rolling. Mercury puts each role in a group by the words in its `role` title, or in
+`firm` and `role` are required text. Dates must be written in quotes as `"2027-01-15"` (year-month-day); anything else,
+such as `20270115` or `15/01/2027`, skips that role (the rest still load). `"closes": ""` means rolling. Mercury puts each role in a group by the words in its `role` title, or in
 `type` when the title matches no group (checked top to bottom; the first group that matches wins), and only shows the
 groups a student has switched on in Settings:
 
@@ -32,11 +36,11 @@ groups a student has switched on in Settings:
 | Law | law, legal, solicitor, barrister, pupillage, paralegal, compliance, "training contract" (and, last of all, vacation) |
 | Consulting | consulting, consultancy, consultant |
 | Software | software, swe, developer, technology, tech, cyber, cybersecurity, devops, frontend, backend, web, computing, computer |
-| AI/ML | ai, ml, data, artificial, "machine learning" |
-| Hardware | hardware, electronics, electrical, embedded, fpga, asic |
+| AI/ML | ai, ml, artificial, nlp, llm, "machine learning", "deep learning", "data science", "computer vision", "prompt engineer" ("data engineer" counts as Software) |
+| Hardware | hardware, electronics, electrical, embedded, fpga, asic, robotics |
 | Product | product |
 | Marketing & Business | marketing, advertising, brand, relations, pr (and below: business, sales, communications, comms, hr, operations, resources) |
-| Policy & Government | policy, government, parliament, parliamentary, politics, political, "civil service", "public sector", "public affairs" |
+| Policy & Government | policy, government, parliament, parliamentary, politics, political, "civil service", "public sector", "public affairs"; also "AI" together with policy, governance, ethics or regulation |
 | Consulting | strategy |
 | Banking & Finance | banking, bank, finance, financial, investment, markets, accounting, accountancy, accountant, audit, insurance, actuarial, asset, wealth, equity, hedge, tax, economics |
 | Charity | charity, charities, nonprofit, ngo, volunteering, humanitarian, "non profit", "not for profit" |

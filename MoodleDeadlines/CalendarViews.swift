@@ -32,7 +32,7 @@ struct MonthCalendar: View {
                     month = cal.dateInterval(of: .month, for: .now)!.start
                     selectedDay = nil
                 }
-                .disabled(cal.isDate(month, equalTo: .now, toGranularity: .month))
+                .disabled(cal.isDate(month, equalTo: .now, toGranularity: .month) && selectedDay == nil)
                 Button { shift(1) } label: { Label("Next month", systemImage: "chevron.right").labelStyle(.iconOnly) }
             }
             .glassButton()
@@ -49,6 +49,8 @@ struct MonthCalendar: View {
                 }
             }
         }
+        // A day picked in another month would keep filtering the list to a day you can't see.
+        .onChange(of: month) { selectedDay = nil }
     }
 
     private func dayCell(_ day: Date, dayItems: [Item]) -> some View {
@@ -73,7 +75,9 @@ struct MonthCalendar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(day.formatted(date: .complete, time: .omitted)), \(dayItems.count) items")
+        .accessibilityLabel("\(today ? "Today, " : "")\(day.formatted(date: .complete, time: .omitted)), "
+                            + (dayItems.count == 1 ? "1 item" : "\(dayItems.count) items"))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     /// Weekday initials starting on the locale's first weekday.
@@ -138,7 +142,7 @@ struct Legend: View {
                 Button {
                     filter = on ? nil : k   // not animated: animating a list of hundreds of rows made clicks lag
                 } label: {
-                    Label { Text(names[k] ?? k.rawValue) } icon: { Circle().fill(color(k)).frame(width: 8, height: 8) }
+                    Label { Text(names[k] ?? k.rawValue) } icon: { Circle().fill(k.color).frame(width: 8, height: 8) }
                         .fontWeight(on ? .semibold : .regular)
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background { if on { pill(k) } }
@@ -152,17 +156,14 @@ struct Legend: View {
             }
         }
         .font(smallFont)
-        .animation(.smooth(duration: 0.2), value: filter)   // the highlight still glides; the list below doesn't animate
+        .animation(motion(.smooth(duration: 0.2)), value: filter)   // the highlight still glides; the list below doesn't animate
     }
-
-    /// The renamed "Coursework" slot is indigo (like the Coursework card), not Moodle red.
-    private func color(_ k: ItemKind) -> Color { names[k] == nil ? k.color : .indigo }
 
     @ViewBuilder private func pill(_ k: ItemKind) -> some View {
         if #available(macOS 26, iOS 26, *) {
-            Capsule().fill(.clear).glassEffect(.regular.tint(color(k).opacity(0.35)).interactive(), in: .capsule)
+            Capsule().fill(.clear).glassEffect(.regular.tint(k.color.opacity(0.35)).interactive(), in: .capsule)
         } else {
-            Capsule().fill(color(k).opacity(0.2))
+            Capsule().fill(k.color.opacity(0.2))
         }
     }
 }
@@ -171,7 +172,8 @@ struct Legend: View {
 struct SummaryCards: View {
     let items: [Item]
     let store: RoleStore
-    var starredCount = 0   // same number as the Starred tab (hidden roles and switched-off types left out)
+    var starredCount = 0   // same numbers as the Starred and Applied tabs (search and filter applied)
+    var appliedCount = 0
     var large = false
 
     var body: some View {
@@ -181,10 +183,11 @@ struct SummaryCards: View {
         }.count
         let closingSoon = items.filter { !$0.kind.isCoursework && ($0.date ?? .distantFuture) < week }.count
         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-            card("\(dueSoon)", "Coursework due this week", .indigo)
-            card("\(closingSoon)", "Roles closing this week", .orange)
-            card("\(starredCount)", "Starred", .yellow)
-            card("\(store.applied.count)", "Applied", .green)
+            // Darker in light mode, so the numbers are readable on the pale card.
+            card("\(dueSoon)", "Coursework due this week", ItemKind.moodle.color)
+            card("\(closingSoon)", "Roles closing this week", weekColor)
+            card("\(starredCount)", "Starred", Color(light: 0xA16207, dark: 0xFFD60A))
+            card("\(appliedCount)", "Applied", Color(light: 0x15803D, dark: 0x30D158))
         }
     }
 
@@ -196,5 +199,6 @@ struct SummaryCards: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(large ? 14 : 10)
         .background(RoundedRectangle(cornerRadius: 12).fill(.quaternary.opacity(0.5)))
+        .accessibilityElement(children: .combine)   // "3, Starred" as one stop
     }
 }
