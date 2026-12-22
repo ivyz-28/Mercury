@@ -145,6 +145,7 @@ final class FeedTests: XCTestCase {
         XCTAssertFalse(Opening(firm: "F", role: "R", type: nil, closes: nil, posted: nil).isRecent(now: .now))   // no dates
         XCTAssertTrue(Opening(firm: "F", role: "R", type: nil, closes: .now, posted: nil).isRecent(now: .now))   // hand-added
         XCTAssertTrue(role(-1).isNew(now: .now))
+        XCTAssertFalse(role(-2).isNew(now: .now))
         XCTAssertFalse(Opening(firm: "F", role: "R", type: nil, closes: nil, posted: nil).isNew(now: .now))
     }
 }

@@ -411,15 +411,7 @@ struct OpeningsView: View {
                         Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(.yellow)
                             .accessibilityLabel("Starred")
                     }
-                    if o.isNew(now: entry.date) {
-                        Text("NEW")
-                            .font(.system(size: 8, weight: .heavy))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 3).padding(.vertical, 1)
-                            .background(Capsule().fill(Color(hex: 0x15803D)))   // dark enough for white text
-                            .fixedSize()
-                            .accessibilityLabel("Posted in the last day")
-                    }
+                    if o.isNew(now: entry.date) { NewBadge(size: 8) }
                     Text(o.displayFirm).font(WidgetStyle.rowTitle).lineLimit(1).layoutPriority(1)
                     if let place = o.shortLocation {
                         Text("| \(place)").foregroundStyle(.secondary).lineLimit(1)   // location gives way first
@@ -460,5 +452,19 @@ struct OpeningsView: View {
              ?? "Rolling")
             .foregroundStyle(o.closes.map { dateColor($0, now: entry.date, dateOnly: true) } ?? .secondary)
             .lineLimit(1)
+    }
+}
+
+/// Green "NEW" capsule on roles posted today or yesterday (`Opening.isNew`), in the widget and the app.
+struct NewBadge: View {
+    let size: CGFloat
+    var body: some View {
+        Text("NEW")
+            .font(.system(size: size, weight: .heavy))
+            .foregroundStyle(.white)
+            .padding(.horizontal, size * 0.4).padding(.vertical, 1)
+            .background(Capsule().fill(Color(hex: 0x15803D)))   // dark enough for white text
+            .fixedSize()
+            .accessibilityLabel("Posted today or yesterday")
     }
 }

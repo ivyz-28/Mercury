@@ -190,6 +190,8 @@ struct ItemRow: View {
             RoundedRectangle(cornerRadius: 2).fill(item.kind.color).frame(width: 4)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
+                    // Not on the Applied tab: once you've applied, how new the listing is no longer matters.
+                    if tab != .applied, item.opening?.isNew(now: .now) == true { NewBadge(size: 10) }
                     title.layoutPriority(1)
                     if let location = item.location, !location.isEmpty {
                         Text("| \(location)").foregroundStyle(.secondary).lineLimit(1).accessibilityLabel(location)
