@@ -46,6 +46,7 @@ struct SettingsView: View {
     @AppStorage("appearance") private var appearance = "system"
     @AppStorage(Reminders.key, store: SharedStore.defaults) private var reminderLead = 0
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(NewRoles.key, store: SharedStore.defaults) private var tellNewRoles = false
     @State private var notificationsBlocked = false
     @Environment(RoleStore.self) private var store
     @State private var backupFile: BackupFile?
@@ -71,17 +72,21 @@ struct SettingsView: View {
                     Picker("Remind me", selection: $reminderLead) {
                         ForEach(Reminders.choices, id: \.seconds) { Text($0.name).tag($0.seconds) }
                     }
-                } header: { Text("Reminders") } footer: {
-                    if notificationsBlocked && reminderLead > 0 {
-                        Text("Notifications are turned off for Mercury, so no reminders will show. Turn them on in "
+                    Toggle("Tell me about new roles", isOn: $tellNewRoles)
+                } header: { Text("Notifications") } footer: {
+                    if notificationsBlocked && (reminderLead > 0 || tellNewRoles) {
+                        Text("Notifications are turned off for Mercury, so none will show. Turn them on in "
                              + "System Settings → Notifications → Mercury.").foregroundStyle(.orange)
                     } else {
                         Text("A notification before each Moodle or Canvas deadline you haven't ticked as submitted, and before "
-                             + "each interview and online test you've added under Applied. "
+                             + "each interview and online test you've added under Applied. New roles come together in one "
+                             + "notification, only for the role types you show. "
                              + "The first time, your Mac asks whether Mercury may send notifications: click Allow.")
                     }
                 }
-                .task(id: reminderLead) {
+                .task(id: "\(reminderLead) \(tellNewRoles)") {
+                    // Ask now, while you're here, not when the first new role turns up.
+                    if tellNewRoles { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) }
                     notificationsBlocked = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
                 }
                 #if os(macOS)

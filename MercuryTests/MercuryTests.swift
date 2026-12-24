@@ -673,6 +673,120 @@ final class ReminderTests: XCTestCase {
     }
 }
 
+final class ReminderButtonTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 4_000_000_000)
+
+    /// Each button acts on its own deadline, from what the notification carries: nothing needs to be loaded.
+    func testButtonsActOnTheRightDeadline() throws {
+        let page = URL(string: "https://canvas.test/courses/1/assignments/2")!
+        let deadlines = [Deadline(id: "7@moodle.test", title: "Lab is due", course: nil, date: now.addingTimeInterval(90_000), uid: "7@moodle.test"),
+                         Deadline(id: "event-assignment-2", title: "Essay", course: nil, date: now.addingTimeInterval(95_000),
+                                  uid: "event-assignment-2", site: .canvas, link: page),
+                         Deadline(id: "nopage", title: "Quiz closes", course: nil, date: now.addingTimeInterval(99_000))]
+        let plans = Reminders.plan(deadlines, submitted: [], lead: 86400, now: now)
+        XCTAssertEqual(plans.map { Reminders.action(Reminders.submitButton, userInfo: $0.userInfo) },
+                       deadlines.map { .markSubmitted($0.id) })
+        XCTAssertEqual(Reminders.action(Reminders.openButton, userInfo: plans[0].userInfo), .open(deadlines[0].pageURL!))
+        XCTAssertEqual(Reminders.action(Reminders.openButton, userInfo: plans[1].userInfo), .open(page))
+        XCTAssertEqual(Reminders.action(Reminders.openButton, userInfo: plans[2].userInfo), .showApp)
+        let buttons = Dictionary(uniqueKeysWithValues: Reminders.categories.map { ($0.identifier, $0.actions.map(\.title)) })
+        XCTAssertEqual(plans.map { buttons[$0.category] }, [["Mark submitted", "Open in Moodle"], ["Mark submitted", "Open in Canvas"], ["Mark submitted"]])
+        // Swiped away, or a reminder set by build 47.
+        XCTAssertNil(Reminders.action("com.apple.UNNotificationDismissActionIdentifier", userInfo: plans[0].userInfo))
+        XCTAssertNil(Reminders.action(Reminders.submitButton, userInfo: ["record": "x"]))
+    }
+
+    func testMarkSubmittedTwiceStaysSubmittedAndStopsTheReminder() throws {
+        let defaults = try freshDefaults()
+        let store = RoleStore(defaults: defaults)
+        let d = Deadline(id: "7@m", title: "Lab is due", course: nil, date: now.addingTimeInterval(90_000))
+        store.markSubmitted(d.id); store.markSubmitted(d.id)
+        XCTAssertEqual(RoleStore(defaults: defaults).submitted, ["7@m"])   // saved, so the widget sees it too
+        XCTAssertTrue(Reminders.plan([d], submitted: store.submitted, lead: 86400, now: now).isEmpty)
+    }
+
+    func testInterviewsHaveNoCourseworkButtons() throws {
+        let store = RoleStore(defaults: try freshDefaults())
+        let o = Opening(firm: "F", role: "R", type: nil, closes: nil, posted: nil)
+        store.toggleApplied(o)
+        store.setAppointments(o.id, [.init(kind: "Interview", date: now.addingTimeInterval(90_000))])
+        let plan = Reminders.plan([], applications: Array(store.applied.values), submitted: [], lead: 86400, now: now).first
+        XCTAssertEqual(plan?.category, "")
+        XCTAssertEqual(plan.map { Array($0.userInfo.keys) }, ["record"])
+    }
+
+    /// Only the page of the deadline itself, never the private calendar link.
+    func testNoCalendarLinkInANotification() {
+        let secret = "https://moodle.test/calendar/export_execute.php?userid=7&authtoken=SECRET"
+        let text = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:7@moodle.test\r\nSUMMARY:Lab is due\r\nURL:\(secret)\r\nDTSTART:20990110T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        let events = parseDeadlines(Data(text.utf8), deadlinesOnly: true, now: now).events
+        XCTAssertEqual(events.count, 1)
+        for p in Reminders.plan(events, submitted: [], lead: 3600, now: now) {
+            XCTAssertFalse("\(p)\(p.userInfo)".contains("SECRET"))
+        }
+    }
+}
+
+final class NewRoleTests: XCTestCase {
+    private func roles(_ names: String...) -> [Opening] {
+        names.map { Opening(firm: $0, role: "Intern", type: "Quant internship", closes: nil, posted: nil, location: "London, UK", url: "https://x/\($0)") }
+    }
+    private let feed = "https://list.test/openings.json"
+
+    func testFirstLoadIsQuietAndEachRoleIsNewOnce() throws {
+        let d = try freshDefaults()
+        XCTAssertTrue(NewRoles.take([], feed: feed, defaults: d).isEmpty)                  // a failed load isn't the first
+        XCTAssertTrue(NewRoles.take(roles("A", "B"), feed: feed, defaults: d).isEmpty)
+        XCTAssertTrue(NewRoles.take(roles("A", "B"), feed: feed, defaults: d).isEmpty)
+        XCTAssertEqual(NewRoles.take(roles("C", "A", "B"), feed: feed, defaults: d).map(\.firm), ["C"])
+        XCTAssertTrue(NewRoles.take(roles("C", "A"), feed: feed, defaults: d).isEmpty)
+        XCTAssertTrue(NewRoles.take(roles("A", "B", "C"), feed: feed + "\n", defaults: d).isEmpty)   // B left and came back
+        XCTAssertTrue(NewRoles.take([], feed: feed, defaults: d).isEmpty)
+        XCTAssertTrue(NewRoles.take(roles("A", "B", "C"), feed: feed, defaults: d).isEmpty)
+        // A different list starts quietly too.
+        XCTAssertTrue(NewRoles.take(roles("X", "Y"), feed: "https://other.test/", defaults: d).isEmpty)
+        XCTAssertEqual(NewRoles.take(roles("X", "Z"), feed: "https://other.test/", defaults: d).map(\.firm), ["Z"])
+        XCTAssertFalse("\(d.dictionaryRepresentation().filter { $0.key.hasPrefix("roles.") })".contains("list.test"))
+    }
+
+    func testTheSameRoleInTwoCitiesIsOneRole() throws {
+        let d = try freshDefaults()
+        _ = NewRoles.take(roles("A"), feed: feed, defaults: d)
+        var leeds = roles("B")[0]
+        leeds.location = "Leeds, UK"
+        XCTAssertEqual(NewRoles.take(roles("B") + [leeds], feed: feed, defaults: d).count, 1)
+    }
+
+    /// Hidden, applied-for and filtered-out roles are left out, and don't come up later when the choices change.
+    func testOnlyRolesYouWouldSee() throws {
+        let d = try freshDefaults(), store = RoleStore(defaults: try freshDefaults())
+        _ = NewRoles.take(roles("A"), feed: feed, defaults: d)
+        let all = roles("Hidden", "Applied", "Seen")
+        store.setHidden(all[0].id, true)
+        store.toggleApplied(all[1])
+        let new = NewRoles.take(all, feed: feed, defaults: d)
+        XCTAssertEqual(new.count, 3)
+        XCTAssertEqual(NewRoles.wanted(new, store: store, interests: [.quant]).map(\.firm), ["Seen"])
+        XCTAssertTrue(NewRoles.wanted(new, store: store, interests: [.law]).isEmpty)
+        // Role types switched on, and a backup restored that hides nothing: still nothing new.
+        try store.restore(RoleStore(defaults: try freshDefaults()).backup)
+        XCTAssertTrue(NewRoles.wanted(NewRoles.take(all, feed: feed, defaults: d), store: store, interests: Set(ItemKind.allCases)).isEmpty)
+    }
+
+    /// After a week asleep: one notification, and it adds to one you haven't read.
+    func testManyRolesMakeOneNotification() {
+        let one = NewRoles.text(roles("A"))
+        XCTAssertEqual(one.title, "New role: A")
+        XCTAssertEqual(one.body, "Intern · London, UK")
+        let many = NewRoles.text((1...40).map { roles("F\($0)")[0] })
+        XCTAssertEqual(many.title, "40 new roles")
+        XCTAssertEqual(many.body, "At F1, F2, F3 and 37 more firms")
+        let added = NewRoles.text(roles("A"), earlier: ["B", "B"])
+        XCTAssertEqual(added.title, "3 new roles")
+        XCTAssertEqual(added.body, "At A, B")
+    }
+}
+
 final class AppointmentTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 4_000_000_000)
     private let role = Opening(firm: "Jane Street", role: "FTTP", type: nil, closes: nil, posted: nil, url: "https://j")

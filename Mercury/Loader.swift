@@ -33,10 +33,13 @@ final class Loader {
 
     init(_ store: RoleStore) { savedStore = store }
 
+    private var clicks: NotificationClicks?   // kept here: the notification centre doesn't keep it
+
     /// Reloads every 30 minutes, with or without a window, so urgency never goes stale overnight and reminders cover
     /// new deadlines. The app calls it once, at launch.
     func keepUpToDate() {
         followChanges()
+        clicks = NotificationClicks(store: savedStore)
         Task {
             // The first window loads by itself. Opened at login there's no window, so load here.
             try? await Task.sleep(for: .seconds(10))
@@ -76,6 +79,16 @@ final class Loader {
         if useTestData || loadedTestData { return }   // never remind about test data, and leave the real reminders in place
         #endif
         await Reminders.schedule(deadlines, applications: Array(store.applied.values), submitted: store.submitted, lead: SharedStore.defaults.integer(forKey: Reminders.key))
+    }
+
+    /// Roles to tell you about. Notes them as seen first, so a crash or a second load never repeats them.
+    private func newRoles(in openings: [Opening], feed: String) -> [Opening] {
+        #if DEBUG
+        if loadedTestData { return [] }
+        #endif
+        let new = NewRoles.take(openings, feed: feed)
+        guard SharedStore.defaults.bool(forKey: NewRoles.key) else { return [] }
+        return NewRoles.wanted(new, store: store, interests: Interests.selected)
     }
 
     /// For coming back to the window. Switching between apps used to download and redraw everything each time.
@@ -122,7 +135,10 @@ final class Loader {
         openings = o.openings
         store.migrate(o.openings)
         store.saveStarredDetails(from: o.openings)
+        // A message means an old copy, or a list that stopped updating: neither has anything new.
+        let newRoles = o.message == nil ? newRoles(in: o.openings, feed: feed) : []
         await scheduleReminders()
+        await NewRoles.notify(newRoles)
         await prep
         guard mine == reloads else { return }
         #if DEBUG

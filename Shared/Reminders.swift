@@ -22,6 +22,49 @@ enum Reminders {
         let title: String
         let body: String
         let record: String   // id + lead + due date: a moved due date or a new lead time counts as a new reminder
+        var deadline: String? = nil   // Deadline.id, for the "Mark submitted" button
+        var page: URL? = nil          // the coursework's own web page (Deadline.pageURL), never the calendar link
+        var site: CourseSite? = nil   // names the button that opens `page`
+
+        var category: String { deadline == nil ? "" : Reminders.category(page == nil ? nil : site) }
+        /// Everything the buttons need, so they work before Mercury has loaded anything.
+        var userInfo: [String: String] {
+            var info = ["record": record]
+            info["deadline"] = deadline
+            info["page"] = page?.absoluteString
+            return info
+        }
+    }
+
+    // MARK: Buttons
+
+    enum Action: Equatable { case markSubmitted(String), open(URL), showApp }
+    static let submitButton = "submitted", openButton = "open"
+
+    /// A button's name belongs to its category, so there's one for each site, and one for deadlines without a page.
+    fileprivate static func category(_ site: CourseSite?) -> String { "deadline" + (site.map { ".\($0.rawValue)" } ?? "") }
+
+    static var categories: Set<UNNotificationCategory> {
+        Set([CourseSite.moodle, .canvas, nil].map { site in
+            var actions = [UNNotificationAction(identifier: submitButton, title: "Mark submitted")]
+            #if os(macOS)
+            let options: UNNotificationActionOptions = []   // the web page opens by itself, without Mercury's window
+            #else
+            let options: UNNotificationActionOptions = .foreground   // iPhone apps can't open pages from the background
+            #endif
+            if let site { actions.append(UNNotificationAction(identifier: openButton, title: "Open in \(site.rawValue)", options: options)) }
+            return UNNotificationCategory(identifier: category(site), actions: actions, intentIdentifiers: [])
+        })
+    }
+
+    /// What a click on a notification asks for; nil when it was only dismissed.
+    static func action(_ button: String, userInfo: [AnyHashable: Any]) -> Action? {
+        switch button {
+        case submitButton: (userInfo["deadline"] as? String).map(Action.markSubmitted)
+        case openButton: (userInfo["page"] as? String).flatMap(URL.init(string:)).map(Action.open) ?? .showApp
+        case UNNotificationDefaultActionIdentifier: .showApp
+        default: nil
+        }
     }
 
     /// The reminders to have pending: unsubmitted deadlines, and interviews and tests of open applications, still ahead,
@@ -31,7 +74,7 @@ enum Reminders {
                      sent: Set<String> = []) -> [Plan] {
         guard lead > 0 else { return [] }
         let due = choices.first { $0.seconds == lead }?.due ?? "soon"
-        func reminder(_ id: String, _ date: Date, allDay: Bool = false, about: String?, title: (String) -> String) -> Plan? {
+        func reminder(_ id: String, _ date: Date, allDay: Bool = false, of deadline: Deadline? = nil, about: String?, title: (String) -> String) -> Plan? {
             guard date > now else { return nil }
             // An all-day deadline is due by the end of its day: count back from 9:00 that day, not from 23:59.
             let at = allDay ? Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: date)! : date
@@ -46,10 +89,10 @@ enum Reminders {
                 : late ? RelativeDateTimeFormatter().localizedString(for: date, relativeTo: now) : due
             return Plan(id: id, fireDate: fire, title: title(when),
                         body: [about, dateText(date, weekday: true, time: !allDay, now: now)].compactMap { $0 }.joined(separator: " · "),
-                        record: record)
+                        record: record, deadline: deadline?.id, page: deadline?.pageURL, site: deadline?.site)
         }
         let coursework = deadlines.filter { !submitted.contains($0.id) && $0.isDeadline }.compactMap { d in
-            reminder(prefix + d.id, d.date, allDay: d.allDay, about: d.course) { "Due \($0): \(d.displayTitle)" }
+            reminder(prefix + d.id, d.date, allDay: d.allDay, of: d, about: d.course) { "Due \($0): \(d.displayTitle)" }
         }
         let appointments = applications.filter { !$0.currentStage.isClosed }.flatMap { a in
             (a.appointments ?? []).compactMap { e in
@@ -72,10 +115,22 @@ enum Reminders {
 
     /// Replaces every pending reminder with `plan(...)`. Asks for permission the first time.
     @MainActor static func schedule(_ deadlines: [Deadline], applications: [AppliedRole], submitted: Set<String>, lead: Int) async {
+        await inTurn { await replace(deadlines, applications: applications, submitted: submitted, lead: lead) }
+    }
+
+    /// Takes back one deadline's reminder, waiting or already shown, without needing the other deadlines.
+    @MainActor static func cancel(_ deadline: String) async {
+        await inTurn {
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [prefix + deadline])
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [prefix + deadline])
+        }
+    }
+
+    @MainActor private static func inTurn(_ work: @escaping @MainActor () async -> Void) async {
         let previous = last
         let run = Task { @MainActor in
             await previous?.value
-            await replace(deadlines, applications: applications, submitted: submitted, lead: lead)
+            await work()
         }
         last = run
         await run.value
@@ -108,7 +163,8 @@ enum Reminders {
             content.title = p.title
             content.body = p.body
             content.sound = .default
-            content.userInfo = ["record": p.record]
+            content.userInfo = p.userInfo
+            content.categoryIdentifier = p.category
             // A time from now, not a wall-clock time: it doesn't move when the Mac changes time zone or the clocks go back.
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, p.fireDate.timeIntervalSince(now)), repeats: false)
             if (try? await center.add(UNNotificationRequest(identifier: p.id, content: content, trigger: trigger))) != nil {

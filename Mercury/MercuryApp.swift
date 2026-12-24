@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 @main
 struct MercuryApp: App {
@@ -24,11 +25,7 @@ struct MercuryApp: App {
         .commands { DeveloperCommands() }
         // Closing the window leaves Mercury here, still loading new deadlines and setting their reminders.
         MenuBarExtra("Mercury", systemImage: "graduationcap") {
-            Button("Open Mercury") {
-                // The same as clicking the Dock icon: shows the open window, or makes one if there's none.
-                // (openWindow would add a second window each time.)
-                NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: .init())
-            }
+            Button("Open Mercury") { showMercury() }
             Divider()
             Button("Quit Mercury") { NSApp.terminate(nil) }
         }
@@ -55,10 +52,15 @@ struct MercuryApp: App {
 
 #if os(macOS)
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// Opened by macOS at login (Settings → Open Mercury at login): start in the menu bar, without a window.
+    /// Opened by macOS at login (Settings → Open Mercury at login), or by a button on a reminder: start in the menu bar,
+    /// without a window.
     func applicationDidFinishLaunching(_ notification: Notification) {
-        guard let event = NSAppleEventManager.shared().currentAppleEvent, event.eventID == kAEOpenApplication,
-              event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem else { return }
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let atLogin = event?.eventID == kAEOpenApplication
+            && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+        let click = notification.userInfo?[NSApplication.launchUserNotificationUserInfoKey] as? UNNotificationResponse
+        let byButton = [Reminders.submitButton, Reminders.openButton].contains(click?.actionIdentifier)
+        guard atLogin || byButton else { return }
         for window in NSApp.windows where window.canBecomeMain { window.close() }
     }
 }

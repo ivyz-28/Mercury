@@ -118,7 +118,7 @@ enum ICS {
             case "SUMMARY":    summary = unescape(value)
             case "CATEGORIES": course = unescape(value)
             case "UID":        uid = value
-            case "URL":        link = URL(string: value).flatMap { $0.scheme == "https" ? $0 : nil }   // web pages only
+            case "URL":        link = URL(string: value).flatMap { $0.scheme == "https" && !isCalendarLink($0) ? $0 : nil }   // web pages only
             case "DTSTART":
                 let zone = parts.dropFirst().first { $0.uppercased().hasPrefix("TZID=") }
                     .flatMap { TimeZone(identifier: $0.dropFirst(5).trimmingCharacters(in: CharacterSet(charactersIn: "\""))) }
@@ -140,6 +140,11 @@ enum ICS {
             d.id = "\(d.uid)|\(d.start!.timeIntervalSince1970)"
             return d
         }
+    }
+
+    /// A private calendar link (Moodle's holds a token, Canvas's is one) isn't an event's page, and mustn't reach a notification.
+    private static func isCalendarLink(_ url: URL) -> Bool {
+        url.query?.contains("authtoken") == true || url.path.contains("/feeds/calendars/") || url.pathExtension == "ics"
     }
 
     /// One pass, so an escaped backslash followed by "n" (\\n in the file) stays a backslash and an "n".
@@ -285,8 +290,10 @@ enum FeedCache {
     }
 
     /// A hash, not the link itself: calendar links are private.
-    private static func key(_ url: URL) -> String {
-        "cache." + SHA256.hash(data: Data(url.absoluteString.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+    private static func key(_ url: URL) -> String { "cache." + digest(url.absoluteString) }
+
+    static func digest(_ s: String) -> String {
+        SHA256.hash(data: Data(s.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
     }
 }
 

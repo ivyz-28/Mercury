@@ -276,6 +276,11 @@ final class RoleStore {
         save(submitted, "moodle.submitted", redraw: "MoodleDeadlines")
     }
 
+    /// For a reminder's button, where a second click mustn't undo the first.
+    func markSubmitted(_ id: String) {
+        if !submitted.contains(id) { toggleSubmitted(id) }
+    }
+
     func setStage(_ id: String, _ stage: AppliedRole.Stage) {
         applied[id]?.move(to: stage)
         save(applied, "roles.applied")
