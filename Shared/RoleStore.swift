@@ -60,6 +60,16 @@ struct AppliedRole: Codable, Identifiable {
     var url: String? = nil  // the application page, so it still opens after the role leaves the feed
     var stageChanges: [StageChange]? = nil   // oldest first; none for stages set before build 48, whose dates nobody knows
 
+    var appointments: [Appointment]? = nil   // interviews and online tests, soonest first; kept when the role leaves the feed
+
+    struct Appointment: Codable, Equatable, Identifiable {
+        static let kinds = [Stage.onlineTest, .interview]
+        var id = UUID()
+        let kind: String        // a Stage raw value
+        var date: Date          // a moment, not a clock time: after moving time zone it shows at the new local time
+        var icon: String { (Stage(rawValue: kind) ?? .interview).icon }
+    }
+
     /// Stages as text for the same reason as `stage`.
     struct StageChange: Codable, Equatable {
         let from: String
@@ -113,7 +123,7 @@ struct AppliedRole: Codable, Identifiable {
 /// the settings: calendar links are private, and nothing here is made from one (a coursework ID is the event's own
 /// ID, e.g. "123@moodle.example.ac.uk").
 struct Backup: Codable {
-    static let currentVersion = 2   // raise it when an older Mercury couldn't read all of the file (2: build 48, stage dates)
+    static let currentVersion = 2   // raise it when an older Mercury couldn't read all of the file (2: build 48, stage, interview and test dates)
 
     var app = "Mercury"
     var formatVersion = Backup.currentVersion
@@ -268,6 +278,11 @@ final class RoleStore {
 
     func setStage(_ id: String, _ stage: AppliedRole.Stage) {
         applied[id]?.move(to: stage)
+        save(applied, "roles.applied")
+    }
+
+    func setAppointments(_ id: String, _ appointments: [AppliedRole.Appointment]) {
+        applied[id]?.appointments = appointments.isEmpty ? nil : appointments.sorted { $0.date < $1.date }
         save(applied, "roles.applied")
     }
 

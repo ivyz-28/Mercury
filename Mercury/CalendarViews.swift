@@ -43,7 +43,7 @@ struct MonthCalendar: View {
                     Text(s).font(large ? .callout.weight(.medium) : smallFont).foregroundStyle(.secondary)
                 }
                 // Group items by day once, not once per cell (42 cells x every role was slow).
-                let byDay = Dictionary(grouping: items.filter { $0.date != nil }) { cal.startOfDay(for: $0.date!) }
+                let byDay = Dictionary(items.flatMap { i in Set(i.dates.map(cal.startOfDay)).map { ($0, [i]) } }, uniquingKeysWith: +)
                 ForEach(Array(gridDays.enumerated()), id: \.offset) { _, day in
                     if let day { dayCell(day, dayItems: byDay[cal.startOfDay(for: day)] ?? []) } else { Color.clear.frame(height: cellHeight) }
                 }

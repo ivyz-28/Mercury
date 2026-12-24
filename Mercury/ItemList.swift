@@ -14,7 +14,11 @@ struct Item: Identifiable {
     var prepLinks: [OALinks.PrepLink] = []  // company's interview-prep pages, in priority order
     var opening: Opening?    // set for roles from the feed (they can be starred, hidden, applied)
     var appliedID: String?   // set for Applied-tab rows (the role may have left the feed)
+    var appointments: [Date] = []   // Applied-tab rows: interviews and online tests
     var deadline: Deadline?  // set for coursework rows (link + submitted tick)
+
+    /// Every day it's on the calendar.
+    var dates: [Date] { (date.map { [$0] } ?? []) + appointments }
 }
 
 /// Which list the app shows.
@@ -60,7 +64,7 @@ struct ItemList<Top: View>: View {
             }
 
             if let day = selectedDay {
-                let dayItems = sorted(items.filter { $0.date.map { cal.isDate($0, inSameDayAs: day) } ?? false })
+                let dayItems = sorted(items.filter { $0.dates.contains { cal.isDate($0, inSameDayAs: day) } })
                 Section {
                     if dayItems.isEmpty { Text("Nothing on this day").foregroundStyle(.secondary) }
                     ForEach(dayItems) { ItemRow(item: $0, tab: tab, unapplying: $unapplying) }
@@ -98,7 +102,7 @@ struct ItemList<Top: View>: View {
                 }
             }
         }
-        // Taking an application back deletes its stage and notes, so it's never one click. Here, not on the row:
+        // Taking an application back deletes its stage, dates and notes, so it's never one click. Here, not on the row:
         // a dialog attached to a List row never shows on macOS.
         .confirmationDialog("Remove this application?", isPresented: Binding(get: { unapplying != nil }, set: { if !$0 { unapplying = nil } }),
                             presenting: unapplying) { item in
@@ -106,7 +110,7 @@ struct ItemList<Top: View>: View {
                 withAnimation(motion(.smooth)) { store.removeApplied(item.appliedID ?? item.opening?.id ?? "") }
             }
         } message: { item in
-            Text("\(item.title) moves back to your lists. Its stage and your notes are deleted. You can't undo this.")
+            Text("\(item.title) moves back to your lists. Its stage, its interview and test dates, and your notes are deleted. You can't undo this.")
         }
     }
 
@@ -200,8 +204,9 @@ struct ItemRow: View {
                     Text(detail).font(.subheadline)
                         .foregroundStyle(item.kind.isCoursework ? AnyShapeStyle(item.kind.color) : AnyShapeStyle(.secondary))
                 }
-                if let notes = item.appliedID.flatMap({ store.applied[$0]?.notes }) {
-                    Text(notes).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                if let a = application {
+                    ForEach(a.appointments ?? []) { appointment($0, closed: a.currentStage.isClosed) }
+                    if let notes = a.notes { Text(notes).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
                 }
                 HStack(spacing: 8) {
                     HStack(spacing: 4) {
@@ -225,13 +230,6 @@ struct ItemRow: View {
                     } else if let note = item.note {
                         Text(note).font(smallFont).foregroundStyle(.secondary)
                     }
-                    if let id = item.appliedID, let a = store.applied[id] {
-                        StageMenu(id: id, stage: a.currentStage)
-                        if let since = a.stageSince {
-                            Text("since \(dateText(since))").font(smallFont).foregroundStyle(.secondary).help(stageHistory(a))
-                        }
-                        NotesButton(id: id, notes: a.notes ?? "")
-                    }
                     if item.deadline == nil, let applyURL {
                         Link(destination: applyURL) { Label("Apply", systemImage: "arrow.up.forward.app") }
                             .glassButton()
@@ -248,6 +246,16 @@ struct ItemRow: View {
                                                 : "Open this in \(d.site.rawValue)")
                     }
                 }
+                if let a = application {   // its own line: with the buttons above it wouldn't fit a narrow window
+                    HStack(spacing: 8) {
+                        StageMenu(id: a.id, stage: a.currentStage)
+                        if let since = a.stageSince {
+                            Text("since \(dateText(since))").font(smallFont).foregroundStyle(.secondary).help(stageHistory(a))
+                        }
+                        AppointmentsButton(id: a.id, appointments: a.appointments ?? [])
+                        NotesButton(id: a.id, notes: a.notes ?? "")
+                    }
+                }
             }
             Spacer(minLength: 0)
             actions
@@ -257,6 +265,15 @@ struct ItemRow: View {
     }
 
     private var applyURL: URL? { item.opening?.applyURL }
+    private var application: AppliedRole? { item.appliedID.flatMap { store.applied[$0] } }
+
+    /// "Interview Fri 9 Jan, 14:00", coloured by how soon it is; grey once it's past or the application is closed.
+    private func appointment(_ e: AppliedRole.Appointment, closed: Bool) -> some View {
+        let past = e.date < .now
+        return Label("\(e.kind) \(dateText(e.date, weekday: true, time: true))\(past ? " (past)" : "")", systemImage: e.icon)
+            .font(.subheadline)
+            .foregroundStyle(past || closed ? AnyShapeStyle(.secondary) : AnyShapeStyle(dateColor(e.date, now: .now)))
+    }
 
     /// "Applied 1 Dec / Online test 9 Dec / Interview 4 Jan", one per line.
     private func stageHistory(_ a: AppliedRole) -> String {
@@ -395,7 +412,69 @@ struct StageMenu: View {
     }
 }
 
-/// Opens a box for your own notes on an application (contacts, interview dates, questions asked).
+/// Opens a box to add, change and remove an application's interview and online test dates.
+struct AppointmentsButton: View {
+    let id: String
+    let appointments: [AppliedRole.Appointment]
+    @Environment(RoleStore.self) private var store
+    @AppStorage(Reminders.key, store: SharedStore.defaults) private var reminderLead = 0
+    @State private var editing = false
+    @State private var draft: [AppliedRole.Appointment] = []
+
+    var body: some View {
+        Button {
+            draft = appointments
+            editing = true
+        } label: {
+            Label(appointments.isEmpty ? "Add dates" : "Dates", systemImage: "calendar.badge.clock").font(smallFont)
+        }
+        .controlSize(.small)
+        .glassButton()
+        .help("Interview and online test dates")
+        .popover(isPresented: $editing) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Interviews and online tests").font(.headline)
+                ForEach($draft) { $e in
+                    HStack {
+                        Label(e.kind, systemImage: e.icon)
+                        Spacer()
+                        DatePicker("\(e.kind) date and time", selection: $e.date).labelsHidden()
+                        Button { draft.removeAll { $0.id == e.id } } label: { Label("Remove", systemImage: "trash").labelStyle(.iconOnly) }
+                            .help("Remove this date")
+                    }
+                }
+                HStack {
+                    ForEach(AppliedRole.Appointment.kinds) { kind in
+                        Button("Add \(kind.rawValue.lowercased())") { draft.append(.init(kind: kind.rawValue, date: tomorrowAt10)) }
+                    }
+                }
+                Text(note).font(smallFont).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { draft = appointments; editing = false }
+                    Button("Save") { editing = false }.keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding()
+            .frame(width: 380)
+            // Clicking outside the box saves too, like the notes box.
+            .onDisappear { if draft != appointments { store.setAppointments(id, draft) } }
+        }
+    }
+
+    private var tomorrowAt10: Date {
+        let cal = Calendar.current
+        return cal.date(bySettingHour: 10, minute: 0, second: 0, of: cal.date(byAdding: .day, value: 1, to: .now)!)!
+    }
+
+    private var note: String {
+        let lead = Reminders.choices.first { $0.seconds == reminderLead && $0.seconds > 0 }?.name
+        return "Times are in this device's time zone. "
+            + (lead.map { "You get a reminder \($0), not for dates in the past." } ?? "Reminders are off: turn them on in Settings.")
+    }
+}
+
+/// Opens a box for your own notes on an application (contacts, questions asked).
 struct NotesButton: View {
     let id: String
     let notes: String
@@ -425,7 +504,7 @@ struct NotesButton: View {
                     .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary.opacity(0.5)))
                     .overlay(alignment: .topLeading) {
                         if draft.isEmpty {
-                            Text("Who you spoke to, interview dates, questions they asked…")
+                            Text("Who you spoke to, questions they asked…")
                                 .foregroundStyle(.tertiary).padding(.horizontal, 9).padding(.vertical, 4).allowsHitTesting(false)
                         }
                     }

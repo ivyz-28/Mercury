@@ -516,6 +516,7 @@ final class BackupTests: XCTestCase {
         store.toggleApplied(c)
         store.setStage(c.id, .interview)
         store.setNotes(c.id, "Call with Sam\nFriday \u{1F600}")
+        store.setAppointments(c.id, [.init(kind: "Interview", date: Date(timeIntervalSince1970: 4_000_000_000))])
         store.toggleSubmitted("123@moodle.example.ac.uk")
         return defaults
     }
@@ -543,6 +544,8 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(reopened.hidden, ["B|R|https://b.example"])
         XCTAssertEqual(reopened.applied["C|R|https://c.example"]?.currentStage, .interview)
         XCTAssertEqual(reopened.applied["C|R|https://c.example"]?.notes, "Call with Sam\nFriday \u{1F600}")
+        XCTAssertEqual(reopened.applied["C|R|https://c.example"]?.appointments?.map(\.date), [Date(timeIntervalSince1970: 4_000_000_000)])
+        XCTAssertNotNil(reopened.applied["C|R|https://c.example"]?.stageSince)
         XCTAssertEqual(reopened.departedStars(from: []).first?.url, "https://a.example/apply")
         XCTAssertEqual(other.string(forKey: SharedStore.calendarKey), "https://other.example/calendar")   // links left alone
     }
@@ -556,6 +559,7 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(c.currentStage, .interview)
         XCTAssertEqual(c.notes, "Call with Sam")
         XCTAssertNil(c.stageSince)
+        XCTAssertNil(c.appointments)
         XCTAssertEqual(store.starredRoles["A|R|https://a.example/apply"]?.location, "London, UK")
         XCTAssertEqual(store.hidden, ["B|R|https://b.example"])
         XCTAssertEqual(store.submitted, ["123@moodle.example.ac.uk"])
@@ -666,6 +670,92 @@ final class ReminderTests: XCTestCase {
         let before = Reminders.plan([due("x@m", hours: 30)], submitted: [], lead: 3600, now: now)
         let after = Reminders.plan([due("x@m", hours: 60)], submitted: [], lead: 3600, now: now)
         XCTAssertEqual(before.first?.id, after.first?.id)
+    }
+}
+
+final class AppointmentTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 4_000_000_000)
+    private let role = Opening(firm: "Jane Street", role: "FTTP", type: nil, closes: nil, posted: nil, url: "https://j")
+    private func at(_ hours: Double, _ kind: String = "Interview") -> AppliedRole.Appointment {
+        .init(kind: kind, date: now.addingTimeInterval(hours * 3600))
+    }
+    private func plans(_ store: RoleStore, _ deadlines: [Deadline] = [], lead: Int = 86400, now: Date? = nil, sent: Set<String> = []) -> [Reminders.Plan] {
+        Reminders.plan(deadlines, applications: Array(store.applied.values), submitted: [], lead: lead, now: now ?? self.now, sent: sent)
+    }
+
+    func testRemindersFollowTheDates() throws {
+        let store = RoleStore(defaults: try freshDefaults())
+        store.toggleApplied(role)
+        XCTAssertTrue(plans(store).isEmpty)
+        var interview = at(72)
+        store.setAppointments(role.id, [interview, at(-5), at(30, "Online test")])
+        let first = plans(store)
+        XCTAssertEqual(first.map(\.title), ["Online test tomorrow: Jane Street", "Interview tomorrow: Jane Street"])   // none for the past one
+        XCTAssertEqual(first.last?.fireDate, now.addingTimeInterval(48 * 3600))
+        XCTAssertTrue(first.last?.body.hasPrefix("FTTP · ") == true)
+        XCTAssertTrue(plans(store, lead: 0).isEmpty)
+        // Moved: the same reminder, at the new time.
+        interview.date = now.addingTimeInterval(96 * 3600)
+        store.setAppointments(role.id, [interview])
+        XCTAssertEqual(plans(store).map(\.id), [first.last?.id])
+        XCTAssertEqual(plans(store).first?.fireDate, now.addingTimeInterval(72 * 3600))
+        // Closed, reopened, removed, no longer applied for.
+        for stage in [AppliedRole.Stage.rejected, .withdrawn] {
+            store.setStage(role.id, stage)
+            XCTAssertTrue(plans(store).isEmpty, stage.rawValue)
+        }
+        store.setStage(role.id, .interview)
+        XCTAssertEqual(plans(store).count, 1)
+        store.setAppointments(role.id, [])
+        XCTAssertNil(store.applied[role.id]?.appointments)
+        store.setAppointments(role.id, [interview])
+        store.removeApplied(role.id)
+        XCTAssertTrue(plans(store).isEmpty)
+    }
+
+    /// Added less than a day before: one reminder now, never again; and one that came due while the Mac slept is left to show.
+    func testLateAndSleepingReminders() throws {
+        let store = RoleStore(defaults: try freshDefaults())
+        store.toggleApplied(role)
+        store.setAppointments(role.id, [at(2)])
+        let late = plans(store)
+        XCTAssertEqual(late.first?.title, "Interview in 2 hours: Jane Street")
+        XCTAssertTrue(plans(store, sent: Set(late.map(\.record))).isEmpty)
+        store.setAppointments(role.id, [at(26)])
+        let sent = Set(plans(store).map(\.record)), wake = now.addingTimeInterval(8 * 3600)
+        func waiting() -> Set<String> {
+            Reminders.due([], applications: Array(store.applied.values), submitted: [], lead: 86400, now: wake, sent: sent)
+        }
+        XCTAssertEqual(waiting(), sent)
+        store.setStage(role.id, .rejected)
+        XCTAssertTrue(waiting().isEmpty)
+    }
+
+    /// 50 pending at most, whichever comes first, coursework or interview.
+    func testInterviewsShareTheLimitWithCoursework() throws {
+        let store = RoleStore(defaults: try freshDefaults())
+        store.toggleApplied(role)
+        store.setAppointments(role.id, [at(30)])
+        let deadlines = (0..<60).map { Deadline(id: "\($0)", title: "Lab is due", course: nil, date: now.addingTimeInterval(Double(40 + $0) * 3600)) }
+        let all = plans(store, deadlines)
+        XCTAssertEqual(all.count, Reminders.limit)
+        XCTAssertTrue(all.first?.id.hasPrefix("application.") == true)
+    }
+
+    /// The role isn't in the feed any more, Mercury was quit, and the Mac is in another time zone.
+    func testDatesOutliveTheFeedAndATimeZoneChange() throws {
+        let home = NSTimeZone.default
+        defer { NSTimeZone.default = home }
+        let defaults = try freshDefaults()
+        let store = RoleStore(defaults: defaults)
+        store.toggleApplied(role)
+        store.setAppointments(role.id, [at(72)])
+        let before = plans(store)
+        NSTimeZone.default = TimeZone(identifier: "Asia/Hong_Kong")!
+        let later = RoleStore(defaults: defaults)
+        later.migrate([]); later.saveStarredDetails(from: [])
+        XCTAssertEqual(later.applied[role.id]?.appointments, store.applied[role.id]?.appointments)
+        XCTAssertEqual(plans(later).map(\.fireDate), before.map(\.fireDate))   // the same moment
     }
 }
 

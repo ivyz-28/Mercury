@@ -71,12 +71,13 @@ struct SettingsView: View {
                     Picker("Remind me", selection: $reminderLead) {
                         ForEach(Reminders.choices, id: \.seconds) { Text($0.name).tag($0.seconds) }
                     }
-                } header: { Text("Coursework reminders") } footer: {
+                } header: { Text("Reminders") } footer: {
                     if notificationsBlocked && reminderLead > 0 {
                         Text("Notifications are turned off for Mercury, so no reminders will show. Turn them on in "
                              + "System Settings → Notifications → Mercury.").foregroundStyle(.orange)
                     } else {
-                        Text("A notification before each Moodle or Canvas deadline you haven't ticked as submitted. "
+                        Text("A notification before each Moodle or Canvas deadline you haven't ticked as submitted, and before "
+                             + "each interview and online test you've added under Applied. "
                              + "The first time, your Mac asks whether Mercury may send notifications: click Allow.")
                     }
                 }

@@ -36,6 +36,7 @@ final class Loader {
     /// Reloads every 30 minutes, with or without a window, so urgency never goes stale overnight and reminders cover
     /// new deadlines. The app calls it once, at launch.
     func keepUpToDate() {
+        followChanges()
         Task {
             // The first window loads by itself. Opened at login there's no window, so load here.
             try? await Task.sleep(for: .seconds(10))
@@ -53,12 +54,28 @@ final class Loader {
         #endif
     }
 
-    /// Deadline reminders follow the loaded deadlines, the submitted ticks and the Settings choice.
+    /// Reschedules after every submitted tick and change to an application, with or without a window.
+    /// Your real ones only: test data never sets reminders.
+    private func followChanges() {
+        withObservationTracking {
+            _ = (savedStore.submitted, savedStore.applied)
+        } onChange: {
+            // Called just before the change, so wait for it to be made.
+            Task { @MainActor in
+                self.followChanges()
+                await self.scheduleReminders()
+            }
+        }
+    }
+
+    /// Reminders follow the loaded deadlines, the submitted ticks, your applications and the Settings choice.
     func scheduleReminders() async {
+        // Before the first load there are no deadlines to compare with, and every reminder would be removed. The load calls this.
+        guard loadedAt != nil else { return }
         #if DEBUG
         if useTestData || loadedTestData { return }   // never remind about test data, and leave the real reminders in place
         #endif
-        await Reminders.schedule(deadlines, submitted: store.submitted, lead: SharedStore.defaults.integer(forKey: Reminders.key))
+        await Reminders.schedule(deadlines, applications: Array(store.applied.values), submitted: store.submitted, lead: SharedStore.defaults.integer(forKey: Reminders.key))
     }
 
     /// For coming back to the window. Switching between apps used to download and redraw everything each time.

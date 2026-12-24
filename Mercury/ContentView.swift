@@ -60,7 +60,6 @@ struct ContentView: View {
             .onChange(of: "\(interestsRaw)\n\(moodleURL)\n\(feedURL)") { WidgetCenter.shared.reloadAllTimelines() }
             // Reload when the app comes back to the front (and every 30 minutes: see Loader.keepUpToDate).
             .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await loader.reloadIfOld() } } }
-            .onChange(of: store.submitted) { Task { await loader.scheduleReminders() } }
             .onChange(of: reminderLead) { Task { await loader.scheduleReminders() } }
             #if DEBUG
             .task(id: "\(moodleURL)\n\(feedURL)\n\(useTestData)") { await reloadSoon() }
@@ -204,6 +203,8 @@ struct ContentView: View {
                              location: a.location,
                              prepLinks: OALinks.links(firm: a.firm, kind: ItemKind(rawValue: a.kind) ?? .other, companies: loader.oaCompanies))
                 i.appliedID = a.id
+                // Closed applications keep their dates on the row, but have nothing coming up.
+                i.appointments = a.currentStage.isClosed ? [] : (a.appointments ?? []).map(\.date)
                 // Still in the feed: its live entry. Gone: the saved one, so its application page still opens.
                 i.opening = openings.first { $0.id == a.id }
                     ?? Opening(firm: a.firm, role: a.role, type: nil, closes: nil, posted: nil, location: a.location, url: a.url)
