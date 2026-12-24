@@ -303,7 +303,11 @@ struct ItemRow: View {
         } else if let o = item.opening, tab != .applied {
             HStack(spacing: 8) {
                 if tab == .hidden {
-                    Button("Unhide") { withAnimation(motion(.smooth)) { store.setHidden(o.id, false) } }.glassButton()
+                    Button("Unhide") { withAnimation(motion(.smooth)) { store.setHidden(o.id, false) } }
+                        .glassButton()
+                        .buttonBorderShape(.capsule)   // the circle set below for icon buttons is too small for a word
+                        .controlSize(.small)
+                        .font(smallFont)
                 } else {
                     let starred = store.starred.contains(o.id)
                     Button { withAnimation(motion(.bouncy)) { store.toggleStar(o.id) } } label: {
