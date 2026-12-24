@@ -48,7 +48,7 @@ struct InternshipsWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Internship openings")
-        .description("Open spring weeks and internships, soonest deadline first.")
+        .description("Spring weeks and internships posted in the last week, newest first.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }

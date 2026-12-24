@@ -95,6 +95,7 @@ struct ContentView: View {
         }
         .environment(store)
         #if os(macOS)
+        .frame(minWidth: 540)   // narrower, the tab names and rows no longer fit
         // App-wide (covers sheets too, and "Match system" reliably switches back).
         .onChange(of: appearance, initial: true) { old, value in
             guard old != value else { Self.applyAppearance(value); return }
@@ -201,7 +202,8 @@ struct ContentView: View {
             return shownOpenings.filter { store.starred.contains($0.id) && !store.hidden.contains($0.id) && store.applied[$0.id] == nil }
                 .map(item)
         case .hidden:
-            return shownOpenings.filter { store.hidden.contains($0.id) }.map(item)
+            // Applied roles live under Applied only here too; un-applying a hidden one brings it back.
+            return shownOpenings.filter { store.hidden.contains($0.id) && store.applied[$0.id] == nil }.map(item)
         case .applied:
             // From the saved snapshots, newest first, so roles stay listed after they leave the feed.
             return store.applied.values.sorted { $0.appliedOn > $1.appliedOn }.map { a in

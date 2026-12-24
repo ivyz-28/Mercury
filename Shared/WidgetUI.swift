@@ -383,7 +383,7 @@ struct OpeningsView: View {
                 }
                 if shown.isEmpty {
                     Text(starredOnly ? "No starred roles\(filter.map { " in \($0.rawValue)" } ?? "")"
-                         : interests.isEmpty ? "Choose role types in Mercury's Settings" : filter == nil ? "No roles posted this week" : "No new \(filter!.rawValue.lowercased()) roles this week")
+                         : interests.isEmpty ? "Choose role types in Mercury's Settings" : filter == nil ? "No roles posted this week" : "No new roles in \(filter!.rawValue) this week")
                         .font(WidgetStyle.rowTitle).foregroundStyle(.secondary)
                 }
                 ForEach(shown.dropFirst(offset).prefix(entry.message == nil ? limit : max(1, limit - 1)), id: \.rowID) { o in
@@ -419,7 +419,7 @@ struct OpeningsView: View {
                     }
                     if !small {
                         Spacer(minLength: 4)
-                        Text(o.kind.rawValue).foregroundStyle(.secondary).lineLimit(1)   // the bar carries the colour; pale type colours were unreadable as text
+                        Text(o.kind.rawValue).foregroundStyle(.secondary).fixedSize()   // never squeezed by a long firm name; the bar carries the colour; pale type colours were unreadable as text
                     }
                 }
                 if threeLine {

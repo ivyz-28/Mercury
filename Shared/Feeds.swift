@@ -384,7 +384,7 @@ func parseOpenings(_ data: Data, keyword: String?, now: Date) -> (openings: [Ope
         return ([], "The internships list link doesn't point to a list of roles. Copy the link again and paste it in Settings.")
     }
     let all = entries.compactMap(\.value)
-    if all.isEmpty && !entries.isEmpty { return ([], "None of the \(entries.count) roles in the internships list could be read.") }
+    if all.isEmpty && !entries.isEmpty { return ([], "No roles in the internships list could be read.") }
     return (filterOpenings(all, keyword: keyword, now: now), nil)
 }
 
