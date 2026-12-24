@@ -1,5 +1,6 @@
 import Observation
 import SwiftUI
+import WidgetKit
 
 /// Loads the calendars and the internships list, once for every window, and keeps the deadline reminders in step.
 /// It belongs to the app, not to a window: Mercury carries on in the menu bar after its window is closed, and a
@@ -90,6 +91,19 @@ final class Loader {
         let new = NewRoles.take(openings, feed: feed)
         guard SharedStore.defaults.bool(forKey: NewRoles.key) else { return [] }
         return NewRoles.wanted(new, store: store, interests: Interests.selected, filters: .saved)
+    }
+
+    private var linkChange: Task<Void, Never>?
+
+    /// A link was edited in Settings: waits for typing to pause, so half-typed links don't flash errors. Owned here, so
+    /// closing Settings (or having no window open) doesn't lose the change.
+    func linksChanged() {
+        linkChange?.cancel()
+        linkChange = Task {
+            guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }   // cancelled: another key was pressed
+            WidgetCenter.shared.reloadAllTimelines()   // widgets use the links too
+            Task { await reload() }   // its own task: the next edit cancels only the wait, not a load
+        }
     }
 
     /// For coming back to the window. Switching between apps used to download and redraw everything each time.

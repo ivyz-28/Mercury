@@ -22,10 +22,15 @@ struct MercuryApp: App {
             ContentView().environment(loader)   // applies the Appearance setting itself
         }
         .defaultSize(width: 1000, height: 650)
-        .commands { DeveloperCommands() }
+        .commands {
+            MercuryCommands(loader: loader)
+            DeveloperCommands()
+        }
+        Settings { SettingsView().environment(loader) }
         // Closing the window leaves Mercury here, still loading new deadlines and setting their reminders.
         MenuBarExtra("Mercury", systemImage: "graduationcap") {
             Button("Open Mercury") { showMercury() }
+            MenuBarSettings()
             Divider()
             Button("Quit Mercury") { NSApp.terminate(nil) }
         }
@@ -55,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Opened by macOS at login (Settings → Open Mercury at login), or by a button on a reminder: start in the menu bar,
     /// without a window.
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.applyAppearance(UserDefaults.standard.string(forKey: "appearance") ?? "")
         let event = NSAppleEventManager.shared().currentAppleEvent
         let atLogin = event?.eventID == kAEOpenApplication
             && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
@@ -62,6 +68,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let byButton = [Reminders.submitButton, Reminders.openButton].contains(click?.actionIdentifier)
         guard atLogin || byButton else { return }
         for window in NSApp.windows where window.canBecomeMain { window.close() }
+    }
+
+    /// Settings' choice for the whole app ("Match system" reliably switches back).
+    static func applyAppearance(_ value: String) {
+        NSApp.appearance = switch value {
+        case "light": NSAppearance(named: .aqua)
+        case "dark": NSAppearance(named: .darkAqua)
+        default: nil   // follow the system
+        }
     }
 }
 #endif

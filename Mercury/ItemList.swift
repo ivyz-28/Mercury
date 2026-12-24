@@ -17,6 +17,9 @@ struct Item: Identifiable {
     var appointments: [Date] = []   // Applied-tab rows: interviews and online tests
     var deadline: Deadline?  // set for coursework rows (link + submitted tick)
 
+    /// The application page, or the coursework in Moodle or Canvas.
+    var page: URL? { opening?.applyURL ?? deadline?.pageURL }
+
     /// Every day it's on the calendar.
     var dates: [Date] { (date.map { [$0] } ?? []) + appointments }
 }
@@ -52,12 +55,17 @@ struct ItemList<Top: View>: View {
     let top: Top
 
     @Environment(RoleStore.self) private var store
+    @Environment(\.openURL) private var openURL
     @AppStorage("collapsedSections") private var collapsed = ""   // section titles, one per line
     @State private var unapplying: Item?   // the row whose application you asked to remove
+    /// The row the arrow keys are on. A plain object, not @State of its own: that sorted all 300 or so rows again at each
+    /// key press, and the list highlights the row by itself.
+    private final class Selection { var id: Item.ID? }
+    @State private var selection = Selection()
     private let cal = Calendar.current
 
     var body: some View {
-        List {
+        List(selection: Binding(get: { selection.id }, set: { selection.id = $0 })) {
             if !(top is EmptyView) {
                 Section { top }
             }
@@ -115,6 +123,7 @@ struct ItemList<Top: View>: View {
                 }
             }
         }
+        .onKeyPress(.return) { selection.id.map(open) == true ? .handled : .ignored }
         // Taking an application back deletes its stage, dates and notes, so it's never one click. Here, not on the row:
         // a dialog attached to a List row never shows on macOS.
         .confirmationDialog("Remove this application?", isPresented: Binding(get: { unapplying != nil }, set: { if !$0 { unapplying = nil } }),
@@ -125,6 +134,13 @@ struct ItemList<Top: View>: View {
         } message: { item in
             Text("\(item.title) moves back to your lists. Its stage, its interview and test dates, and your notes are deleted. You can't undo this.")
         }
+    }
+
+    /// Return on a row: its application page, or the coursework in Moodle or Canvas.
+    private func open(_ id: Item.ID) -> Bool {
+        guard let page = items.first(where: { $0.id == id })?.page else { return false }
+        openURL(page)
+        return true
     }
 
     private var emptyText: String {
@@ -195,16 +211,25 @@ struct ItemList<Top: View>: View {
     }
 }
 
+/// A row's own colour, or white on the solid blue of a selected row, where it couldn't be read. A style, because macOS
+/// tells only what's drawn inside a row that it's selected, not ItemRow itself (and so no row is worked out again).
+private struct RowColor: ShapeStyle {
+    let color: Color
+    init(_ color: Color) { self.color = color }
+    func resolve(in environment: EnvironmentValues) -> Color { environment.backgroundProminence == .increased ? .white : color }
+}
+
 struct ItemRow: View {
     let item: Item
     let tab: Tab
     @Binding var unapplying: Item?   // set to ask the list to confirm removing this row's application
     var showUrgent = true
     @Environment(RoleStore.self) private var store
+    private var color: RowColor { RowColor(item.kind.color) }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            RoundedRectangle(cornerRadius: 2).fill(item.kind.color).frame(width: 4)
+            RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 4)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     // Not on the Applied tab: once you've applied, how new the listing is no longer matters.
@@ -216,7 +241,7 @@ struct ItemRow: View {
                 }
                 if let detail = item.detail {
                     Text(detail).font(.subheadline)
-                        .foregroundStyle(item.kind.isCoursework ? AnyShapeStyle(item.kind.color) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(item.kind.isCoursework ? AnyShapeStyle(color) : AnyShapeStyle(.secondary))
                 }
                 if let a = application {
                     ForEach(a.appointments ?? []) { appointment($0, closed: a.currentStage.isClosed) }
@@ -224,12 +249,12 @@ struct ItemRow: View {
                 }
                 HStack(spacing: 8) {
                     HStack(spacing: 4) {
-                        Circle().fill(item.kind.color).frame(width: 6, height: 6)
+                        Circle().fill(color).frame(width: 6, height: 6)
                         Text(item.kind.rawValue)
                     }
                     .font(smallFont)
                     .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Capsule().fill(item.kind.color.opacity(0.18)))
+                    .background(Capsule().fill(color.opacity(0.18)))
                     if showUrgent, !submitted, let date = item.date, isUrgent(date, now: .now, dateOnly: item.dateOnly) {
                         Label("Urgent", systemImage: "exclamationmark.triangle.fill")
                             .font(smallFont)
@@ -240,7 +265,7 @@ struct ItemRow: View {
                     if let date = item.date {
                         Text(dateText(date, weekday: true, time: !item.dateOnly))
                             .font(smallFont)
-                            .foregroundStyle(dateColor(date, now: .now, dateOnly: item.dateOnly))
+                            .foregroundStyle(RowColor(dateColor(date, now: .now, dateOnly: item.dateOnly)))
                     } else if let note = item.note {
                         Text(note).font(smallFont).foregroundStyle(.secondary)
                     }
@@ -286,7 +311,7 @@ struct ItemRow: View {
         let past = e.date < .now
         return Label("\(e.kind) \(dateText(e.date, weekday: true, time: true))\(past ? " (past)" : "")", systemImage: e.icon)
             .font(.subheadline)
-            .foregroundStyle(past || closed ? AnyShapeStyle(.secondary) : AnyShapeStyle(dateColor(e.date, now: .now)))
+            .foregroundStyle(past || closed ? AnyShapeStyle(.secondary) : AnyShapeStyle(RowColor(dateColor(e.date, now: .now))))
     }
 
     /// "Applied 1 Dec / Online test 9 Dec / Interview 4 Jan", one per line.

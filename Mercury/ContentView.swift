@@ -1,26 +1,23 @@
 import SwiftUI
-import WidgetKit
 
 /// Smallest text used in the app (Apple HIG: 11 pt or larger).
 let smallFont = Font.system(size: 11, weight: .medium)
 
 struct ContentView: View {
-    // All course calendar links, one per line, and the feed link. In the shared store so widgets left blank use them.
-    @AppStorage(SharedStore.calendarKey, store: SharedStore.defaults) private var moodleURL = ""
-    @AppStorage(SharedStore.feedKey, store: SharedStore.defaults) private var feedURL = ""
     @AppStorage(Interests.key, store: SharedStore.defaults) private var interestsRaw = Interests.defaultRaw
     @AppStorage(RoleFilters.key, store: SharedStore.defaults) private var roleFiltersRaw = ""
     @State private var search = ""
     @Environment(\.scenePhase) private var scenePhase
 
     @Environment(Loader.self) private var loader   // one for the whole app, so every window shows the same data
-    @AppStorage(Reminders.key, store: SharedStore.defaults) private var reminderLead = 0
     @State private var month = Calendar.current.dateInterval(of: .month, for: .now)!.start
     @State private var selectedDay: Date?
     @State private var filter: ItemKind?
     @State private var tab = Tab.open
+    @State private var searching = false   // the search field has the keyboard
+    #if !os(macOS)
     @State private var showSettings = false
-    @AppStorage("appearance") private var appearance = "system"
+    #endif
     #if DEBUG
     @AppStorage("debug.useTestData") private var useTestData = false   // Developer menu in the menu bar
     #endif
@@ -46,27 +43,35 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("Mercury")
-            .searchable(text: $search, prompt: "Search roles and coursework")
+            .searchable(text: $search, isPresented: $searching, prompt: "Search roles and coursework")
             .toolbar {
                 ToolbarItem { FilterMenu(filter: $filter, kinds: legendKinds, names: legendNames,
                                          roleFilters: roleFilters, options: loader.filterOptions).labelStyle(.titleAndIcon) }
                 ToolbarItem { RefreshButton(loader: loader) }
                 ToolbarItem {
-                    Button { showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
-                        .labelStyle(.titleAndIcon)
-                        .help("Your calendar links, the internships list and which role types to show")
+                    Group {
+                        #if os(macOS)
+                        SettingsLink { Label("Settings", systemImage: "gearshape") }
+                        #else
+                        Button { showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
+                        #endif
+                    }
+                    .labelStyle(.titleAndIcon)
+                    .help("Your calendar links, the internships list and which role types to show")
                 }
             }
-            .sheet(isPresented: $showSettings) { SettingsView(moodleURL: $moodleURL, feedURL: $feedURL, interestsRaw: $interestsRaw) }
-            // Widgets follow the role types and links too.
-            .onChange(of: "\(interestsRaw)\n\(moodleURL)\n\(feedURL)") { WidgetCenter.shared.reloadAllTimelines() }
+            #if os(macOS)
+            .focusedSceneValue(\.window, WindowActions(tab: $tab, searching: $searching))   // for the menu bar's shortcuts
+            #else
+            .sheet(isPresented: $showSettings) { SettingsView() }
+            #endif
             // Reload when the app comes back to the front (and every 30 minutes: see Loader.keepUpToDate).
             .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await loader.reloadIfOld() } } }
-            .onChange(of: reminderLead) { Task { await loader.scheduleReminders() } }
+            // Its own task: closing the window mustn't cancel it, the reminders need the result.
             #if DEBUG
-            .task(id: "\(moodleURL)\n\(feedURL)\n\(useTestData)") { await reloadSoon() }
+            .task(id: useTestData) { Task { await loader.reload() } }
             #else
-            .task(id: "\(moodleURL)\n\(feedURL)") { await reloadSoon() }
+            .task { Task { await loader.reload() } }
             #endif
             // A filter on a type the colour key no longer shows would leave an empty list with nothing to click.
             .onChange(of: legendKinds) { _, kinds in if let f = filter, !kinds.contains(f) { filter = nil } }
@@ -74,35 +79,8 @@ struct ContentView: View {
         .environment(store)
         #if os(macOS)
         .frame(minWidth: 540)   // narrower, the tab names and rows no longer fit
-        // App-wide (covers sheets too, and "Match system" reliably switches back).
-        .onChange(of: appearance, initial: true) { old, value in
-            guard old != value else { Self.applyAppearance(value); return }
-            // Let the picker's pill finish sliding (0.4 s), then cross-fade every window into the new look.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                guard value == appearance else { return }   // a newer choice replaced this one
-                for window in NSApp.windows {
-                    guard let layer = window.contentView?.superview?.layer ?? window.contentView?.layer else { continue }
-                    let fade = CATransition()
-                    fade.type = .fade
-                    fade.duration = 0.45
-                    fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                    layer.add(fade, forKey: "appearance")
-                }
-                Self.applyAppearance(value)
-            }
-        }
         #endif
     }
-
-    #if os(macOS)
-    private static func applyAppearance(_ value: String) {
-        NSApp.appearance = switch value {
-        case "light": NSAppearance(named: .aqua)
-        case "dark": NSAppearance(named: .darkAqua)
-        default: nil   // follow the system
-        }
-    }
-    #endif
 
     /// Wide and full screen: the calendar column grows with the window (up to 560 pt) so it fills the space.
     private func wide(width: CGFloat, lists: Lists) -> some View {
@@ -267,16 +245,57 @@ struct ContentView: View {
     }
     private var legendNames: [ItemKind: String] { deadlines.isEmpty ? [.moodle: "Coursework"] : [:] }
 
-    // MARK: Loading
+}
 
-    /// While Settings is open, wait for typing to pause before reloading, so half-typed links don't flash errors.
-    private func reloadSoon() async {
-        if showSettings {
-            guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }   // cancelled: another key was pressed
+#if os(macOS)
+/// What the menu bar's shortcuts change in the window in front. There's none while Settings is in front, so they're off there.
+struct WindowActions {
+    let tab: Binding<Tab>
+    let searching: Binding<Bool>
+}
+extension FocusedValues { @Entry var window: WindowActions? }
+
+/// ⌘R, ⌘F and ⌘1 to ⌘4 (Settings' ⌘, comes with its window).
+struct MercuryCommands: Commands {
+    let loader: Loader
+    @FocusedValue(\.window) private var window
+
+    var body: some Commands {
+        CommandGroup(after: .textEditing) {
+            Button("Find") { window?.searching.wrappedValue = true }
+                .keyboardShortcut("f")
+                .disabled(window == nil)
         }
-        Task { await loader.reload() }   // its own task: closing the window mustn't cancel it, the reminders need the result
+        CommandGroup(before: .toolbar) {
+            ForEach(Array(Tab.allCases.enumerated()), id: \.element) { i, tab in
+                Button("Show \(tab.rawValue)") { if !typingInABox { window?.tab.wrappedValue = tab } }
+                    .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")))
+                    .disabled(window == nil)
+            }
+            Divider()
+            Button("Refresh") { Task { await loader.reload() } }   // works with no window too
+                .keyboardShortcut("r")
+            Divider()
+        }
+    }
+
+    /// Writing notes or picking a date in a pop-up box: changing the tab would close it half-way.
+    private var typingInABox: Bool { NSApp.keyWindow.map { !$0.canBecomeMain } ?? false }
+}
+
+/// The menu bar item's Settings, for when Mercury has no window and isn't in front.
+struct MenuBarSettings: View {
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        Button("Settings…") {
+            NSApp.activate(ignoringOtherApps: true)   // or the window opens behind the app in front
+            openSettings()
+        }
+        .keyboardShortcut(",")
     }
 }
+#endif
 
 /// Passes its width to `content` and fills the space.
 private struct WidthReader<Content: View>: View {

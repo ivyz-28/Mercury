@@ -4,6 +4,7 @@ import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 import UserNotifications
+import WidgetKit
 
 // MARK: - Toolbar pieces
 
@@ -56,15 +57,17 @@ struct BackupFile: FileDocument {
 }
 
 struct SettingsView: View {
-    @Binding var moodleURL: String
-    @Binding var feedURL: String
-    @Binding var interestsRaw: String
+    // All course calendar links, one per line, and the feed link. In the shared store so widgets left blank use them.
+    @AppStorage(SharedStore.calendarKey, store: SharedStore.defaults) private var moodleURL = ""
+    @AppStorage(SharedStore.feedKey, store: SharedStore.defaults) private var feedURL = ""
+    @AppStorage(Interests.key, store: SharedStore.defaults) private var interestsRaw = Interests.defaultRaw
     @AppStorage("appearance") private var appearance = "system"
     @AppStorage(Reminders.key, store: SharedStore.defaults) private var reminderLead = 0
     @Environment(\.dismiss) private var dismiss
     @AppStorage(NewRoles.key, store: SharedStore.defaults) private var tellNewRoles = false
     @State private var notificationsBlocked = false
-    @Environment(RoleStore.self) private var store
+    @Environment(Loader.self) private var loader
+    private var store: RoleStore { loader.store }
     @State private var backupFile: BackupFile?
     @State private var savingBackup = false
     @State private var choosingBackup = false
@@ -96,7 +99,7 @@ struct SettingsView: View {
                     } else {
                         Text("A notification before each Moodle or Canvas deadline you haven't ticked as submitted, and before "
                              + "each interview and online test you've added under Applied. New roles come together in one "
-                             + "notification, only for the role types you show. "
+                             + "notification, leaving out types and places you filter out. "
                              + "The first time, your Mac asks whether Mercury may send notifications: click Allow.")
                     }
                 }
@@ -150,9 +153,18 @@ struct SettingsView: View {
             .alert(backupNote?.title ?? "", isPresented: Binding(get: { backupNote != nil }, set: { if !$0 { backupNote = nil } })) {
             } message: { Text(backupNote?.text ?? "") }
             .navigationTitle("Settings")
+            #if !os(macOS)   // a window on the Mac, with its own close button
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.glassButton(prominent: true) } }
+            #endif
         }
-        .frame(minWidth: 460, minHeight: 560)
+        #if os(macOS)
+        .frame(width: 520, height: 640)
+        .onChange(of: appearance) { _, value in fadeAppearance(to: value) }
+        #endif
+        // Here, not in the main window, which may be closed.
+        .onChange(of: "\(moodleURL)\n\(feedURL)") { loader.linksChanged() }
+        .onChange(of: interestsRaw) { WidgetCenter.shared.reloadTimelines(ofKind: "InternshipOpenings") }
+        .onChange(of: reminderLead) { Task { await loader.scheduleReminders() } }
         .fileImporter(isPresented: $choosingBackup, allowedContentTypes: [.json]) { result in
             do {
                 let url = try result.get()
@@ -174,6 +186,24 @@ struct SettingsView: View {
                  + "It replaces what Mercury has now: \(store.backup.summary). You can't undo this.")
         }
     }
+
+    #if os(macOS)
+    private func fadeAppearance(to value: String) {
+        // Let the picker's pill finish sliding (0.4 s), then cross-fade every window into the new look.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            guard value == appearance else { return }   // a newer choice replaced this one
+            for window in NSApp.windows {
+                guard let layer = window.contentView?.superview?.layer ?? window.contentView?.layer else { continue }
+                let fade = CATransition()
+                fade.type = .fade
+                fade.duration = 0.45
+                fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                layer.add(fade, forKey: "appearance")
+            }
+            AppDelegate.applyAppearance(value)
+        }
+    }
+    #endif
 
     private func failed(_ title: String, _ error: Error) {
         backupNote = (title, "\(error.localizedDescription) Your saved roles and ticks haven't changed.")
