@@ -76,6 +76,57 @@ struct AppliedRole: Codable, Identifiable {
     var currentStage: Stage { stage.flatMap(Stage.init(rawValue:)) ?? .applied }
 }
 
+/// Everything you've marked in Mercury, as the file Settings → Back up saves. A fixed list of fields, never a copy of
+/// the settings: calendar links are private, and nothing here is made from one (a coursework ID is the event's own
+/// ID, e.g. "123@moodle.example.ac.uk").
+struct Backup: Codable {
+    static let currentVersion = 1   // raise it when an older Mercury couldn't read the file
+
+    var app = "Mercury"
+    var formatVersion = Backup.currentVersion
+    var savedOn = Date.now
+    let starred: Set<String>
+    let starredRoles: [String: Opening]
+    let hidden: Set<String>
+    let applied: [String: AppliedRole]
+    let submitted: Set<String>
+
+    /// e.g. "12 starred, 5 hidden, 3 applied and 8 submitted"
+    var summary: String { "\(starred.count) starred, \(hidden.count) hidden, \(applied.count) applied and \(submitted.count) submitted" }
+
+    enum Problem: LocalizedError {
+        case notABackup, newer, damaged
+        var errorDescription: String? {
+            switch self {
+            case .notABackup: "This isn't a Mercury backup, or the file is damaged."
+            case .newer: "This backup was made by a newer version of Mercury. Update Mercury, then try again."
+            case .damaged: "This backup is damaged."
+            }
+        }
+    }
+
+    /// Checks the whole file, strictly: one unreadable entry refuses it, so a restore never drops part of your data.
+    init(reading data: Data) throws {
+        struct Header: Decodable { let app: String; let formatVersion: Int }
+        guard let header = try? JSONDecoder().decode(Header.self, from: data), header.app == "Mercury" else { throw Problem.notABackup }
+        guard header.formatVersion <= Self.currentVersion else { throw Problem.newer }
+        guard let backup = try? JSONDecoder().decode(Backup.self, from: data),
+              backup.applied.allSatisfy({ $0.key == $0.value.id }),
+              backup.starredRoles.allSatisfy({ $0.key == $0.value.id && backup.starred.contains($0.key) }) else { throw Problem.damaged }
+        self = backup
+    }
+
+    init(starred: Set<String>, starredRoles: [String: Opening], hidden: Set<String>, applied: [String: AppliedRole], submitted: Set<String>) {
+        (self.starred, self.starredRoles, self.hidden, self.applied, self.submitted) = (starred, starredRoles, hidden, applied, submitted)
+    }
+
+    func fileData() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(self)
+    }
+}
+
 /// Your starred, hidden and applied roles, saved on this device in the shared store so the widgets follow them.
 @Observable
 final class RoleStore {
@@ -95,8 +146,11 @@ final class RoleStore {
         for key in ["roles.starred", "roles.hidden", "roles.applied"] where defaults.object(forKey: key) == nil {
             if let data = old?.data(forKey: key) { defaults.set(data, forKey: key) }
         }
-        starred = Self.load(Set<String>.self, "roles.starred", defaults) ?? []
-        starredRoles = (Self.load([String: Lenient<Opening>].self, "roles.starredDetails", defaults) ?? [:]).compactMapValues(\.value)
+        let stars = Self.load(Set<String>.self, "roles.starred", defaults) ?? []
+        starred = stars
+        // Only for roles still starred: build 44 can unstar one without knowing about its details.
+        starredRoles = (Self.load([String: Lenient<Opening>].self, "roles.starredDetails", defaults) ?? [:])
+            .compactMapValues(\.value).filter { stars.contains($0.key) }
         hidden = Self.load(Set<String>.self, "roles.hidden", defaults) ?? []
         // One by one, so an entry this build can't read doesn't take every other application with it.
         let entries = Self.load([String: Lenient<AppliedRole>].self, "roles.applied", defaults) ?? [:]
@@ -194,6 +248,21 @@ final class RoleStore {
     func removeApplied(_ id: String) {
         applied.removeValue(forKey: id)
         save(applied, "roles.applied")
+    }
+
+    var backup: Backup {
+        Backup(starred: starred, starredRoles: starredRoles, hidden: hidden, applied: applied, submitted: submitted)
+    }
+
+    /// Replaces everything with the backup's. All of it is encoded before anything is written, so a failure changes nothing.
+    func restore(_ b: Backup) throws {
+        let encoder = JSONEncoder()
+        let saved = try [("roles.starredDetails", encoder.encode(b.starredRoles)), ("roles.starred", encoder.encode(b.starred)),
+                         ("roles.hidden", encoder.encode(b.hidden)), ("roles.applied", encoder.encode(b.applied)),
+                         ("moodle.submitted", encoder.encode(b.submitted))]
+        for (key, data) in saved { defaults.set(data, forKey: key) }
+        (starred, starredRoles, hidden, applied, submitted) = (b.starred, b.starredRoles, b.hidden, b.applied, b.submitted)
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     private func save<T: Encodable>(_ value: T, _ key: String, redrawWidgets: Bool = true) {

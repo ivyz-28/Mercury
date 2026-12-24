@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import UserNotifications
 
 // MARK: - Toolbar pieces
@@ -25,6 +26,16 @@ struct FilterMenu: View {
     }
 }
 
+/// A backup on its way to the system's save panel.
+struct BackupFile: FileDocument {
+    static let readableContentTypes = [UTType.json]
+    let data: Data
+
+    init(_ data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws { data = configuration.file.regularFileContents ?? Data() }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
+}
+
 struct SettingsView: View {
     @Binding var moodleURL: String
     @Binding var feedURL: String
@@ -33,6 +44,12 @@ struct SettingsView: View {
     @AppStorage(Reminders.key, store: SharedStore.defaults) private var reminderLead = 0
     @Environment(\.dismiss) private var dismiss
     @State private var notificationsBlocked = false
+    @Environment(RoleStore.self) private var store
+    @State private var backupFile: BackupFile?
+    @State private var savingBackup = false
+    @State private var choosingBackup = false
+    @State private var restoring: Backup?          // checked, waiting for you to confirm
+    @State private var backupNote: (title: String, text: String)?
 
     var body: some View {
         NavigationStack {
@@ -80,12 +97,58 @@ struct SettingsView: View {
                                           .init(value: "dark", title: "Dark", icon: "moon")],
                                 selection: $appearance)
                 } header: { Text("Appearance") }
+                Section {
+                    HStack {
+                        Button("Back up…") {
+                            do {
+                                backupFile = BackupFile(try store.backup.fileData())
+                                savingBackup = true
+                            } catch { failed("Couldn't make the backup", error) }
+                        }
+                        Button("Restore…") { choosingBackup = true }
+                    }
+                    .glassButton()
+                } header: { Text("Backup") } footer: {
+                    Text("Saves your starred, hidden and applied roles, their stages and notes, and your submitted ticks to a file. "
+                         + "Your calendar links are never in it. Restoring replaces what Mercury has now.")
+                }
             }
             .formStyle(.grouped)
+            // On the form and the window, not the buttons: dialogs attached to a form's row never show on macOS.
+            .fileExporter(isPresented: $savingBackup, document: backupFile, contentType: .json,
+                          defaultFilename: "Mercury backup \(Opening.dayFormat.string(from: .now))") { result in
+                if case .failure(let error) = result { failed("Couldn't save the backup", error) }
+            }
+            .alert(backupNote?.title ?? "", isPresented: Binding(get: { backupNote != nil }, set: { if !$0 { backupNote = nil } })) {
+            } message: { Text(backupNote?.text ?? "") }
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.glassButton(prominent: true) } }
         }
         .frame(minWidth: 460, minHeight: 560)
+        .fileImporter(isPresented: $choosingBackup, allowedContentTypes: [.json]) { result in
+            do {
+                let url = try result.get()
+                let allowed = url.startAccessingSecurityScopedResource()
+                defer { if allowed { url.stopAccessingSecurityScopedResource() } }
+                restoring = try Backup(reading: Data(contentsOf: url))
+            } catch { failed("Nothing was restored", error) }
+        }
+        .confirmationDialog("Replace your saved roles and ticks?", isPresented: Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } }),
+                            presenting: restoring) { backup in
+            Button("Replace", role: .destructive) {
+                do {
+                    try store.restore(backup)
+                    backupNote = ("Backup restored", "Mercury now has \(backup.summary).")
+                } catch { failed("Nothing was restored", error) }
+            }
+        } message: { backup in
+            Text("The backup from \(backup.savedOn.formatted(date: .abbreviated, time: .shortened)) has \(backup.summary). "
+                 + "It replaces what Mercury has now: \(store.backup.summary). You can't undo this.")
+        }
+    }
+
+    private func failed(_ title: String, _ error: Error) {
+        backupNote = (title, "\(error.localizedDescription) Your saved roles and ticks haven't changed.")
     }
 
     private var interests: Set<ItemKind> { Interests.decode(interestsRaw) }

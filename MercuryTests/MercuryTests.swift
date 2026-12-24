@@ -410,6 +410,87 @@ final class StarredRoleTests: XCTestCase {
     }
 }
 
+final class BackupTests: XCTestCase {
+    private let link = "https://moodle.example.ac.uk/calendar/export_execute.php?userid=7&authtoken=SECRETTOKEN&preset_what=all"
+
+    private func suite() throws -> UserDefaults { try XCTUnwrap(UserDefaults(suiteName: "mercury.tests.\(UUID())")) }
+
+    /// One of everything, saved next to a private calendar link.
+    private func filledDefaults() throws -> UserDefaults {
+        let defaults = try suite()
+        defaults.set(link, forKey: SharedStore.calendarKey)
+        let store = RoleStore(defaults: defaults)
+        store.toggleStar(Opening(firm: "A", role: "R", type: "Quant internship", closes: Opening.dayFormat.date(from: "2099-01-10"),
+                                 posted: nil, location: "London, UK", url: "https://a.example/apply"))
+        store.setHidden("B|R|https://b.example", true)
+        let c = Opening(firm: "C", role: "R", type: nil, closes: nil, posted: nil, url: "https://c.example")
+        store.toggleApplied(c)
+        store.setStage(c.id, .interview)
+        store.setNotes(c.id, "Call with Sam\nFriday \u{1F600}")
+        store.toggleSubmitted("123@moodle.example.ac.uk")
+        return defaults
+    }
+
+    private func same(_ a: RoleStore, _ b: RoleStore) throws -> Bool {
+        func bytes(_ s: RoleStore) throws -> Data {
+            var backup = s.backup
+            backup.savedOn = Date(timeIntervalSince1970: 0)
+            return try backup.fileData()
+        }
+        return try bytes(a) == bytes(b)
+    }
+
+    func testRoundTrip() throws {
+        let original = RoleStore(defaults: try filledDefaults())
+        let file = try original.backup.fileData()
+        let other = try suite()
+        other.set("https://other.example/calendar", forKey: SharedStore.calendarKey)
+        let target = RoleStore(defaults: other)
+        target.setHidden("old|R|", true)                       // replaced, not merged
+        try target.restore(Backup(reading: file))
+        XCTAssertTrue(try same(target, original))
+        let reopened = RoleStore(defaults: other)              // as after quitting: it was really saved
+        XCTAssertTrue(try same(reopened, original))
+        XCTAssertEqual(reopened.hidden, ["B|R|https://b.example"])
+        XCTAssertEqual(reopened.applied["C|R|https://c.example"]?.currentStage, .interview)
+        XCTAssertEqual(reopened.applied["C|R|https://c.example"]?.notes, "Call with Sam\nFriday \u{1F600}")
+        XCTAssertEqual(reopened.departedStars(from: []).first?.url, "https://a.example/apply")
+        XCTAssertEqual(other.string(forKey: SharedStore.calendarKey), "https://other.example/calendar")   // links left alone
+    }
+
+    /// Going back to build 44 and unstarring there leaves details without a star; the next backup must still restore.
+    func testABackupMadeAfterBuild44UnstarredARoleStillRestores() throws {
+        let defaults = try filledDefaults()
+        defaults.set(try JSONEncoder().encode(Set<String>()), forKey: "roles.starred")
+        let backup = try Backup(reading: RoleStore(defaults: defaults).backup.fileData())
+        XCTAssertTrue(backup.starred.isEmpty && backup.starredRoles.isEmpty)
+    }
+
+    func testTheFileNeverHoldsACalendarLink() throws {
+        let text = String(decoding: try RoleStore(defaults: try filledDefaults()).backup.fileData(), as: UTF8.self)
+        for secret in [link, "SECRETTOKEN", "authtoken", "userid", "export_execute"] { XCTAssertFalse(text.contains(secret), secret) }
+        XCTAssertTrue(text.contains("\"formatVersion\" : 1"))
+    }
+
+    /// Every bad file is refused before anything is written.
+    func testBadFilesAreRefused() throws {
+        let good = String(decoding: try RoleStore(defaults: try filledDefaults()).backup.fileData(), as: UTF8.self)
+        func problem(_ text: String) -> Backup.Problem? {
+            do { _ = try Backup(reading: Data(text.utf8)); return nil } catch { return error as? Backup.Problem }
+        }
+        XCTAssertNil(problem(good))
+        XCTAssertEqual(problem(""), .notABackup)
+        XCTAssertEqual(problem(String(good.dropLast(good.count / 2))), .notABackup)                      // cut off
+        XCTAssertEqual(problem(#"[{"firm":"A","role":"R"}]"#), .notABackup)                              // the roles feed
+        XCTAssertEqual(problem(good.replacingOccurrences(of: "\"Mercury\"", with: "\"Other\"")), .notABackup)
+        XCTAssertEqual(problem(good.replacingOccurrences(of: "\"formatVersion\" : 1", with: "\"formatVersion\" : 2")), .newer)
+        XCTAssertEqual(problem(#"{"app":"Mercury","formatVersion":99,"new":true}"#), .newer)             // whatever else it holds
+        XCTAssertEqual(problem(good.replacingOccurrences(of: "\"hidden\"", with: "\"hiden\"")), .damaged)
+        XCTAssertEqual(problem(good.replacingOccurrences(of: "\"appliedOn\"", with: "\"applied\"")), .damaged)   // one bad application
+        XCTAssertEqual(problem(good.replacingOccurrences(of: "2099-01-10", with: "10/01/2099")), .damaged)       // one bad starred role
+    }
+}
+
 final class ReminderTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 4_000_000_000)
     private func due(_ id: String, hours: Double, title: String = "Lab report is due") -> Deadline {
