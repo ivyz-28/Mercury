@@ -19,7 +19,6 @@ struct ContentView: View {
     @State private var filter: ItemKind?
     @State private var tab = Tab.open
     @State private var showSettings = false
-    @State private var width: CGFloat = 1000
     @AppStorage("appearance") private var appearance = "system"
     #if DEBUG
     @AppStorage("debug.useTestData") private var useTestData = false   // Developer menu in the menu bar
@@ -31,7 +30,8 @@ struct ContentView: View {
     var body: some View {
         let lists = lists()
         NavigationStack {
-            Group {
+            // Its own view, so resizing the window only lays things out again and doesn't rebuild every row.
+            WidthReader { width in
                 // Below 850 pt the two columns squeeze rows and tab names, so switch to one column.
                 if width > 850 {
                     wide(width: width, lists: lists)
@@ -44,18 +44,11 @@ struct ContentView: View {
                     }.padding(.bottom, 8))
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width = $0 }
             .navigationTitle("Mercury")
             .searchable(text: $search, prompt: "Search roles and coursework")
             .toolbar {
                 ToolbarItem { FilterMenu(filter: $filter, kinds: legendKinds, names: legendNames).labelStyle(.titleAndIcon) }
-                ToolbarItem {
-                    Button { Task { await loader.reload() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                        .labelStyle(.titleAndIcon)
-                        .disabled(loader.loading)
-                        .help("Load the latest deadlines and roles")
-                }
+                ToolbarItem { RefreshButton(loader: loader) }
                 ToolbarItem {
                     Button { showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
                         .labelStyle(.titleAndIcon)
@@ -66,7 +59,7 @@ struct ContentView: View {
             // Widgets follow the role types and links too.
             .onChange(of: "\(interestsRaw)\n\(moodleURL)\n\(feedURL)") { WidgetCenter.shared.reloadAllTimelines() }
             // Reload when the app comes back to the front (and every 30 minutes: see Loader.keepUpToDate).
-            .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await loader.reload() } } }
+            .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await loader.reloadIfOld() } } }
             .onChange(of: store.submitted) { Task { await loader.scheduleReminders() } }
             .onChange(of: reminderLead) { Task { await loader.scheduleReminders() } }
             #if DEBUG
@@ -147,7 +140,9 @@ struct ContentView: View {
     private func list<Top: View>(_ items: [Item], top: Top) -> some View {
         ItemList(items: items, tab: tab, selectedDay: $selectedDay, problems: loader.problems, filter: filter,
                  filterName: filter.map { legendNames[$0] ?? $0.rawValue }, search: search,
-                 noInterests: Interests.decode(interestsRaw).isEmpty, loading: loader.loading, top: top)
+                 noInterests: Interests.decode(interestsRaw).isEmpty,
+                 // `loading` last: once there's data it isn't read, so a reload redraws the window once, not twice.
+                 loading: deadlines.isEmpty && openings.isEmpty && loader.loading, top: top)
     }
 
     // MARK: Items per tab
@@ -167,11 +162,12 @@ struct ContentView: View {
 
     /// `gone`: a starred role that has left the list. No date, so it's never urgent or on the calendar.
     private func item(_ o: Opening, gone: Bool = false) -> Item {
+        let kind = o.kind   // worked out from the role's words each time it's asked for
         let closed = o.closes.flatMap { daysUntil($0, now: .now) < 0 ? "Closed " + dateText($0) : nil }
-        return Item(id: "o-\(o.rowID)", kind: o.kind, title: o.displayFirm,
+        return Item(id: "o-\(o.rowID)", kind: kind, title: o.displayFirm,
              detail: o.role.trimmingCharacters(in: .whitespaces).isEmpty ? nil : o.role, date: gone ? nil : o.closes, dateOnly: true,
              note: gone ? closed ?? "Not in the list now" : o.posted.map { "Posted " + dateText($0) } ?? (o.closes == nil ? "Rolling" : nil),
-             location: o.location, prepLinks: OALinks.links(firm: o.firm, kind: o.kind, companies: loader.oaCompanies), opening: o)
+             location: o.location, prepLinks: OALinks.links(firm: o.firm, kind: kind, companies: loader.oaCompanies), opening: o)
     }
 
     /// Open tab: coursework plus roles you haven't hidden or applied for.
@@ -182,9 +178,11 @@ struct ContentView: View {
     /// Rows for the Starred and Hidden tabs: roles in the list, then starred ones that have left it.
     private func roleItems(where keep: (Opening) -> Bool) -> [Item] {
         let interests = Interests.decode(interestsRaw)
-        let departed = store.departedStars(from: openings).filter { interests.contains($0.kind) && keep($0) }
+        // `keep` first: it leaves a few roles, and a role's type is slow to work out for all of them.
+        func shown(_ o: Opening) -> Bool { keep(o) && interests.contains(o.kind) }
+        let departed = store.departedStars(from: openings).filter(shown)
         // Before the first load nothing is in the list yet, so nothing is called gone.
-        return shownOpenings.filter(keep).map { item($0) } + departed.map { item($0, gone: !openings.isEmpty) }
+        return openings.filter(shown).map { item($0) } + departed.map { item($0, gone: !openings.isEmpty) }
     }
 
     private func items(for t: Tab) -> [Item] {
@@ -217,7 +215,10 @@ struct ContentView: View {
     /// Every tab's rows after the filter and search, worked out once per redraw (the tab names, calendar, list and
     /// cards all use them; working each out separately rebuilt every row about 7 times per keystroke).
     private func lists() -> [Tab: [Item]] {
-        Dictionary(uniqueKeysWithValues: Tab.allCases.map { t in (t, items(for: t).filter { matches($0.kind) && rowMatchesSearch($0) }) })
+        let searching = !searchTokens(search).isEmpty   // cutting up every row's words for an empty search took a third of a redraw
+        return Dictionary(uniqueKeysWithValues: Tab.allCases.map { t in
+            (t, items(for: t).filter { matches($0.kind) && (!searching || rowMatchesSearch($0)) })
+        })
     }
 
     /// Every word typed must start a word somewhere in the row (name, role, course, place, type, note,
@@ -253,6 +254,30 @@ struct ContentView: View {
             guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }   // cancelled: another key was pressed
         }
         Task { await loader.reload() }   // its own task: closing the window mustn't cancel it, the reminders need the result
+    }
+}
+
+/// Passes its width to `content` and fills the space.
+private struct WidthReader<Content: View>: View {
+    @ViewBuilder let content: (CGFloat) -> Content
+    @State private var width: CGFloat = 1000
+
+    var body: some View {
+        Group { content(width) }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width = $0 }
+    }
+}
+
+/// Its own view, so the start of a reload redraws this button and not the whole window.
+private struct RefreshButton: View {
+    let loader: Loader
+
+    var body: some View {
+        Button { Task { await loader.reload() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+            .labelStyle(.titleAndIcon)
+            .disabled(loader.loading)
+            .help("Load the latest deadlines and roles")
     }
 }
 

@@ -52,10 +52,8 @@ struct GlassTabBar<Value: Hashable>: View {
             ForEach(options) { option in
                 let selected = option.value == (pillAt ?? selection)
                 Button {
-                    withAnimation(motion(.bouncy(duration: 0.4, extraBounce: 0.12))) {
-                        pillAt = option.value
-                        selection = option.value
-                    }
+                    withAnimation(motion(.bouncy(duration: 0.4, extraBounce: 0.12))) { pillAt = option.value }
+                    selection = option.value   // outside, or the whole list below animates too: hundreds of rows
                 } label: {
                     HStack(spacing: 5) {
                         if let icon = option.icon { Image(systemName: icon) }

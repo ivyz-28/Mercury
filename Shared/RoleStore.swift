@@ -160,7 +160,7 @@ final class RoleStore {
         // Keep the old ID too: recurring events still use it.
         if !defaults.bool(forKey: "ids.v2") {
             let stripped = submitted.compactMap { id in id.lastIndex(of: "|").map { String(id[..<$0]) } }
-            if !stripped.isEmpty { submitted.formUnion(stripped); save(submitted, "moodle.submitted", redrawWidgets: false) }
+            if !stripped.isEmpty { submitted.formUnion(stripped); save(submitted, "moodle.submitted") }
             defaults.set(true, forKey: "ids.v2")
         }
     }
@@ -182,7 +182,7 @@ final class RoleStore {
         guard changed else { return }
         save(starred, "roles.starred")
         save(hidden, "roles.hidden")
-        save(applied, "roles.applied")
+        save(applied, "roles.applied", redraw: "InternshipOpenings")
     }
 
     func toggleStar(_ o: Opening) {
@@ -192,8 +192,8 @@ final class RoleStore {
         } else {
             starredRoles[o.id] = nil
         }
-        save(starredRoles, "roles.starredDetails", redrawWidgets: false)
-        save(starred, "roles.starred")
+        save(starredRoles, "roles.starredDetails")
+        save(starred, "roles.starred", redraw: "InternshipOpenings")
     }
 
     /// Keeps the saved details of starred roles up to date, and adds them for roles starred before build 45.
@@ -204,7 +204,7 @@ final class RoleStore {
         for o in openings where starred.contains(o.id) && seen.insert(o.id).inserted { details[o.id] = o }
         guard details != starredRoles else { return }
         starredRoles = details
-        save(details, "roles.starredDetails", redrawWidgets: false)   // still in the list, so the widget shows it already
+        save(details, "roles.starredDetails")   // still in the list, so the widget shows it already
     }
 
     /// Starred roles that are no longer in `openings`, by name.
@@ -216,7 +216,7 @@ final class RoleStore {
 
     func setHidden(_ id: String, _ isHidden: Bool) {
         if isHidden { hidden.insert(id) } else { hidden.remove(id) }
-        save(hidden, "roles.hidden")
+        save(hidden, "roles.hidden", redraw: "InternshipOpenings")
     }
 
     func toggleApplied(_ o: Opening) {
@@ -224,12 +224,12 @@ final class RoleStore {
             applied[o.id] = AppliedRole(id: o.id, firm: o.firm, role: o.role, kind: o.kind.rawValue, location: o.location,
                                         appliedOn: .now, url: o.url)
         }
-        save(applied, "roles.applied")
+        save(applied, "roles.applied", redraw: "InternshipOpenings")
     }
 
     func toggleSubmitted(_ id: String) {
         if submitted.remove(id) == nil { submitted.insert(id) }
-        save(submitted, "moodle.submitted")
+        save(submitted, "moodle.submitted", redraw: "MoodleDeadlines")
     }
 
     func setStage(_ id: String, _ stage: AppliedRole.Stage) {
@@ -245,7 +245,7 @@ final class RoleStore {
     /// Un-apply a role that may no longer be in the feed.
     func removeApplied(_ id: String) {
         applied.removeValue(forKey: id)
-        save(applied, "roles.applied")
+        save(applied, "roles.applied", redraw: "InternshipOpenings")
     }
 
     var backup: Backup {
@@ -263,9 +263,11 @@ final class RoleStore {
         WidgetCenter.shared.reloadAllTimelines()
     }
 
-    private func save<T: Encodable>(_ value: T, _ key: String, redrawWidgets: Bool = true) {
+    /// `redraw`: the kind of widget that shows this. None for stages and notes, which no widget shows, or from inside a
+    /// widget's own drawing.
+    private func save<T: Encodable>(_ value: T, _ key: String, redraw kind: String? = nil) {
         defaults.set(try? JSONEncoder().encode(value), forKey: key)
-        if redrawWidgets { WidgetCenter.shared.reloadAllTimelines() }   // not from inside a widget's own drawing
+        if let kind { WidgetCenter.shared.reloadTimelines(ofKind: kind) }
     }
 
     /// Saved data this build can't read is copied aside before anything can save over it, so a newer build

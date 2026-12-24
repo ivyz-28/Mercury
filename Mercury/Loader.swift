@@ -12,7 +12,7 @@ final class Loader {
     private(set) var loading = false
     private(set) var oaCompanies = OALinks.cached
     private var reloads = 0   // the newest reload wins: an older one never overwrites it
-    private var loaded = false
+    private var loadedAt: Date?   // the last reload that finished
 
     /// Stars, hides, applications and submitted ticks: one copy shared by every window (⌘N), so windows never
     /// save over each other.
@@ -39,7 +39,7 @@ final class Loader {
         Task {
             // The first window loads by itself. Opened at login there's no window, so load here.
             try? await Task.sleep(for: .seconds(10))
-            if !loaded && !loading { await reload() }
+            if loadedAt == nil && !loading { await reload() }
             while (try? await Task.sleep(for: .seconds(30 * 60))) != nil { await reload() }
         }
         #if os(macOS)
@@ -59,6 +59,12 @@ final class Loader {
         if useTestData || loadedTestData { return }   // never remind about test data, and leave the real reminders in place
         #endif
         await Reminders.schedule(deadlines, submitted: store.submitted, lead: SharedStore.defaults.integer(forKey: Reminders.key))
+    }
+
+    /// For coming back to the window. Switching between apps used to download and redraw everything each time.
+    func reloadIfOld() async {
+        if loading || loadedAt.map({ (0..<60).contains(Date.now.timeIntervalSince($0)) }) == true { return }
+        await reload()
     }
 
     func reload() async {
@@ -91,7 +97,7 @@ final class Loader {
         #endif
         // A newer reload started (links changed, test data switched): these results are stale.
         guard mine == reloads else { return }
-        loaded = true
+        loadedAt = .now
         #if DEBUG
         loadedTestData = testData
         #endif
