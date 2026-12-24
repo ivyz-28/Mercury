@@ -30,13 +30,13 @@ struct Provider: AppIntentTimelineProvider {
     func snapshot(for configuration: MoodleConfigIntent, in context: Context) async -> DeadlinesEntry {
         if context.isPreview { return placeholder(in: context) }
         let r = await loadDeadlines(urlString: SharedStore.link(configuration.calendarURL, or: SharedStore.calendarKey),
-                                    deadlinesOnly: configuration.deadlinesOnly)
+                                    deadlinesOnly: configuration.deadlinesOnly, maxAge: FeedCache.widgetMaxAge)
         return DeadlinesEntry(date: Date.now, events: r.events, message: r.message)
     }
 
     func timeline(for configuration: MoodleConfigIntent, in context: Context) async -> Timeline<DeadlinesEntry> {
         let r = await loadDeadlines(urlString: SharedStore.link(configuration.calendarURL, or: SharedStore.calendarKey),
-                                    deadlinesOnly: configuration.deadlinesOnly)
+                                    deadlinesOnly: configuration.deadlinesOnly, maxAge: FeedCache.widgetMaxAge)
         // One entry now, plus one at each upcoming deadline, so passed items drop off without a refetch.
         let dates = [Date.now] + r.events.prefix(8).map(\.date)
         let entries = dates.map { DeadlinesEntry(date: $0, events: r.events, message: r.message) }

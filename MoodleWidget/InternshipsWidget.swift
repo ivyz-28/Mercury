@@ -27,12 +27,14 @@ struct OpeningsProvider: AppIntentTimelineProvider {
 
     func snapshot(for configuration: InternshipsConfigIntent, in context: Context) async -> OpeningsEntry {
         if context.isPreview { return placeholder(in: context) }
-        let r = await loadOpenings(urlString: SharedStore.link(configuration.feedURL, or: SharedStore.feedKey), keyword: configuration.keyword)
+        let r = await loadOpenings(urlString: SharedStore.link(configuration.feedURL, or: SharedStore.feedKey),
+                                   keyword: configuration.keyword, maxAge: FeedCache.widgetMaxAge)
         return OpeningsEntry(date: Date.now, openings: r.openings, message: r.message)
     }
 
     func timeline(for configuration: InternshipsConfigIntent, in context: Context) async -> Timeline<OpeningsEntry> {
-        let r = await loadOpenings(urlString: SharedStore.link(configuration.feedURL, or: SharedStore.feedKey), keyword: configuration.keyword)
+        let r = await loadOpenings(urlString: SharedStore.link(configuration.feedURL, or: SharedStore.feedKey),
+                                   keyword: configuration.keyword, maxAge: FeedCache.widgetMaxAge)
         let retry: TimeInterval = r.message == nil ? 3 * 3600 : 30 * 60
         return Timeline(entries: [OpeningsEntry(date: Date.now, openings: r.openings, message: r.message)],
                         policy: .after(Date.now.addingTimeInterval(retry)))

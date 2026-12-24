@@ -150,6 +150,70 @@ final class FeedTests: XCTestCase {
     }
 }
 
+/// Answers every request to calendar.test itself and counts them, so nothing here touches the network.
+private final class StubServer: URLProtocol {
+    static var hits = 0, online = true, body = Data()
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "calendar.test" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.hits += 1
+        guard Self.online else { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)); return }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                            cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+final class FeedCacheTests: XCTestCase {
+    private var defaults: UserDefaults!
+    private var suite = ""
+
+    override func setUp() {
+        suite = "mercury.tests.\(UUID())"
+        defaults = UserDefaults(suiteName: suite)
+        URLProtocol.registerClass(StubServer.self)
+        (StubServer.hits, StubServer.online, StubServer.body) = (0, true, Data("one".utf8))
+    }
+    override func tearDown() {
+        URLProtocol.unregisterClass(StubServer.self)
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    private func load(maxAge: TimeInterval) async -> (String, String?) {
+        await FeedCache.load(URL(string: "https://calendar.test/a.ics")!, maxAge: maxAge, defaults: defaults,
+                             offline: "Offline.", broken: "Broken.") { (String(decoding: $0, as: UTF8.self), $0.isEmpty ? "Empty." : nil) }
+    }
+
+    /// Widget button taps reuse a recent copy; the app's Refresh (maxAge 0) always downloads.
+    func testARecentCopyIsReusedOnlyWhenAsked() async {
+        for _ in 1...3 { _ = await load(maxAge: 0) }
+        XCTAssertEqual(StubServer.hits, 3)
+        StubServer.body = Data("two".utf8)
+        for _ in 1...3 {
+            let r = await load(maxAge: 300)
+            XCTAssertEqual(r.0, "one"); XCTAssertNil(r.1)
+        }
+        XCTAssertEqual(StubServer.hits, 3)
+        let fresh = await load(maxAge: 0)
+        XCTAssertEqual(fresh.0, "two")
+    }
+
+    func testAnOldCopyIsDownloadedAgainAndStillCoversAnOutage() async {
+        _ = await load(maxAge: 300)
+        let key = defaults.dictionaryRepresentation().keys.first { $0.hasPrefix("cache.") }!
+        defaults.set(["data": Data("one".utf8), "at": Date.now.addingTimeInterval(-301)], forKey: key)
+        StubServer.body = Data("two".utf8)
+        let r = await load(maxAge: 300)
+        XCTAssertEqual(r.0, "two"); XCTAssertEqual(StubServer.hits, 2)
+        StubServer.online = false
+        let offline = await load(maxAge: 0)
+        XCTAssertEqual(offline.0, "two")
+        XCTAssertTrue(offline.1?.hasSuffix("Offline.") == true)
+    }
+}
+
 final class ClassifierTests: XCTestCase {
     private func kind(_ type: String?, role: String = "Intern", url: String? = nil) -> ItemKind {
         Opening(firm: "F", role: role, type: type, closes: nil, posted: nil, url: url).kind

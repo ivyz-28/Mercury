@@ -201,14 +201,15 @@ func calendarLinks(_ string: String?) -> [String] {
 }
 
 /// Loads every calendar link (Moodle and Canvas alike) and merges them, soonest first.
-func loadDeadlines(urlString: String?, deadlinesOnly: Bool) async -> (events: [Deadline], message: String?) {
+/// `maxAge`: use a saved copy up to this many seconds old instead of downloading (see FeedCache.widgetMaxAge).
+func loadDeadlines(urlString: String?, deadlinesOnly: Bool, maxAge: TimeInterval = 0) async -> (events: [Deadline], message: String?) {
     var seenLinks = Set<String>()
     let links = calendarLinks(urlString).filter { seenLinks.insert($0).inserted }   // the same link pasted twice loads once
     guard !links.isEmpty else { return ([], noCalendarMessage) }
     let results = await withTaskGroup(of: (host: String, events: [Deadline], message: String?).self) { group in
         for link in links {
             group.addTask {
-                let r = await loadCalendar(link, deadlinesOnly: deadlinesOnly)
+                let r = await loadCalendar(link, deadlinesOnly: deadlinesOnly, maxAge: maxAge)
                 return (feedURL(link)?.host ?? "", r.events, r.message)
             }
         }
@@ -224,10 +225,10 @@ func loadDeadlines(urlString: String?, deadlinesOnly: Bool) async -> (events: [D
     return (events, messages.isEmpty ? nil : messages.joined(separator: " "))
 }
 
-private func loadCalendar(_ link: String, deadlinesOnly: Bool) async -> (events: [Deadline], message: String?) {
+private func loadCalendar(_ link: String, deadlinesOnly: Bool, maxAge: TimeInterval) async -> (events: [Deadline], message: String?) {
     guard let url = feedURL(link) else { return ([], "One calendar link isn't a web address (it should start with https://).") }
     let site = CourseSite(url: url)
-    return await FeedCache.load(url, offline: "Couldn't reach \(site.rawValue).",
+    return await FeedCache.load(url, maxAge: maxAge, offline: "Couldn't reach \(site.rawValue).",
                                 broken: "\(site.rawValue) didn't return a calendar. Copy the link again and paste it.") {
         parseDeadlines($0, deadlinesOnly: deadlinesOnly, now: Date.now, site: site)
     }
@@ -236,30 +237,38 @@ private func loadCalendar(_ link: String, deadlinesOnly: Bool) async -> (events:
 /// The last good download of each link, kept in the shared store, so going offline (or a site having a bad day)
 /// shows the old copy with "last updated X ago" instead of emptying the app and widgets.
 enum FeedCache {
+    /// Every tap on a widget button makes WidgetKit load the widget again, and Moodle forbids caching, so each tap
+    /// downloaded every calendar. Well under the widgets' own 30-minute refresh, which still downloads.
+    static let widgetMaxAge: TimeInterval = 5 * 60
+
     /// Downloads `url` and parses it; if that fails, parses the saved copy and says how old it is.
     /// `parse` returns a message when the data is unusable, so a login page never replaces a good copy.
-    static func load<T>(_ url: URL, offline: String, broken: String,
-                        parse: (Data) -> (T, String?)) async -> (T, String?) {
+    static func load<T>(_ url: URL, maxAge: TimeInterval = 0, defaults: UserDefaults = SharedStore.defaults,
+                        offline: String, broken: String, parse: (Data) -> (T, String?)) async -> (T, String?) {
+        let saved = defaults.dictionary(forKey: key(url)).flatMap { d in
+            (d["data"] as? Data).flatMap { data in (d["at"] as? Date).map { (data: data, at: $0) } }
+        }
+        if let saved, (0..<maxAge).contains(Date.now.timeIntervalSince(saved.at)) {
+            let result = parse(saved.data)
+            if result.1 == nil { return result }
+        }
         let fresh = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 15))
         var problem = offline
         if let (data, response) = fresh {
             problem = broken
             if isOK(response) {
                 let result = parse(data)
-                guard let message = result.1 else { save(data, for: url); return result }
+                guard let message = result.1 else { save(data, for: url, in: defaults); return result }
                 problem = message
             }
         }
-        guard let saved = SharedStore.defaults.dictionary(forKey: key(url)),
-              let data = saved["data"] as? Data, let at = saved["at"] as? Date else {
-            return (parse(Data()).0, problem)
-        }
-        return (parse(data).0, "Last updated \(at.formatted(.relative(presentation: .named))). \(problem)")
+        guard let saved else { return (parse(Data()).0, problem) }
+        return (parse(saved.data).0, "Last updated \(saved.at.formatted(.relative(presentation: .named))). \(problem)")
     }
 
-    private static func save(_ data: Data, for url: URL) {
+    private static func save(_ data: Data, for url: URL, in defaults: UserDefaults) {
         guard url.scheme == "https" else { return }   // debug data: links are already on the device
-        SharedStore.defaults.set(["data": data, "at": Date.now], forKey: key(url))
+        defaults.set(["data": data, "at": Date.now], forKey: key(url))
     }
 
     /// A hash, not the link itself: calendar links are private.
@@ -367,11 +376,11 @@ struct Lenient<T: Decodable>: Decodable {
 
 // MARK: - Fetching
 
-func loadOpenings(urlString: String?, keyword: String?) async -> (openings: [Opening], message: String?) {
+func loadOpenings(urlString: String?, keyword: String?, maxAge: TimeInterval = 0) async -> (openings: [Opening], message: String?) {
     guard let url = feedURL(urlString) else {
         return ([], noFeedMessage)
     }
-    return await FeedCache.load(url, offline: "Couldn't reach the internships list.",
+    return await FeedCache.load(url, maxAge: maxAge, offline: "Couldn't reach the internships list.",
                                 broken: "The internships list link didn't work. Copy the link again and paste it in Settings.") {
         parseOpenings($0, keyword: keyword, now: Date.now)
     }
