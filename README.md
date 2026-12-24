@@ -22,10 +22,15 @@ A free Mac app for students. Works with Moodle and Canvas.</p>
   tick off assignments once submitted. Move each application through **Applied → Online test →
   Interview → Offer**, with your own notes. Changed your mind? Click the green **Applied** button and
   confirm. This deletes the stage and your notes for good.
+- **Keep what you star.** If a starred role leaves the internships list, it stays under **Starred**,
+  with its link, marked **Not in the list now** or **Closed**.
+- **Spot new roles.** A green **NEW** badge marks roles posted today or yesterday.
 - **Reminders.** Get a notification an hour, three hours or a day before coursework is due
   (Settings → Coursework reminders). If a deadline appears or moves when it's already that close, you
   get one reminder straight away. For all-day deadlines, the count starts from 9am that day. If
   Settings shows an orange note, turn notifications on in **System Settings → Notifications → Mercury**.
+- **Stays in the menu bar.** Closing the window leaves Mercury running behind its graduation-cap
+  icon, so new deadlines still get reminders. Click the icon to reopen or quit Mercury.
 - **Get ready for interviews.** Click a company's name to open its application page, its
   online-assessment questions or its interview questions.
 
@@ -105,6 +110,14 @@ ticks a whole group. Roles you've applied for always stay under **Applied**, wha
 
 <img src="docs/screenshots/settings-roles.jpg" alt="Settings: choosing which role types to show, STEM and non-STEM" width="438">
 
+### 4. Optional: open at login, and back up
+
+- **Open Mercury at login** (under **Menu bar**) is off by default. Turn it on and Mercury starts
+  in the menu bar, without a window, when you log in.
+- **Backup → Back up…** saves your starred, hidden and applied roles, their stages and notes, and
+  your submitted ticks to a file. **Restore…** replaces what Mercury has now with the file's
+  contents. Your calendar links are never in it.
+
 ## Widgets
 
 Right-click your desktop, choose **Edit Widgets**, search for **Mercury**, and drag the widgets
@@ -112,9 +125,9 @@ out. They use the calendar links and the internships list link you pasted in Mer
 so there's nothing else to set up. (To show a different calendar or list in one widget, right-click it,
 choose **Edit Widget**, and paste that link.)
 
-- **Internship openings** shows roles from the **last 7 days**, newest first. A green **NEW**
-  badge marks anything posted today or yesterday. It follows your role types and leaves out
-  roles you've hidden or applied for.
+- **Internship openings** shows roles from the **last 7 days**, newest first, with the same
+  **NEW** badge as the app. It follows your role types and leaves out roles you've hidden or
+  applied for.
 - **Deadlines** shows your next Moodle and Canvas due dates. Submitted assignments drop off.
 
 Both come in three sizes, with buttons to scroll, filter by type and show starred roles only.
@@ -133,6 +146,8 @@ Both come in three sizes, with buttons to scroll, filter by type and show starre
 | *One calendar link isn't a web address* | Each link must be complete and start with `https://`. |
 | *The internships list link didn't work* | Copy the link from [Add internships](#2-add-internships) again and paste it in Settings. |
 | *Last updated 3 hours ago* | Mercury couldn't go online, so it's showing the last copy it saved. It updates once you're back online. |
+| *Not updated since …* | The internships list is 2 or more days old, so new roles may be missing. If the list is your own, check its **Actions** page on GitHub. |
+| *1 calendar item couldn't be read* | A date in your calendar is broken, so that deadline may be missing. Check Moodle or Canvas itself. |
 | A role type is empty, or a starred role is missing | Check that its type is ticked in Settings. Some types only fill up if your list has them. |
 | The widget says *No roles posted this week* | It only shows the last 7 days (starred roles always show). Older roles are still in the app. |
 
@@ -178,7 +193,7 @@ The [`internship-feed`](internship-feed) folder has a script that rebuilds your 
    the whole UK.
 5. Open **Actions → Update internship feed → Run workflow**. After that it runs by itself.
 
-If one of the sources breaks, that run stops and your list stays as it was. Check the **Actions** page to see why.
+If one of the sources breaks, or `manual.json` has a mistake, that run stops and your list stays as it was. Check the **Actions** page to see why.
 
 Keep the token and key in the repository's secrets only, never in a file.
 

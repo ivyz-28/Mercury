@@ -14,6 +14,8 @@ Builds `openings.json` for the Mercury app and uploads it to a GitHub gist every
 - **Safety stop:** if SimplifyJobs stops sending usable roles, or every Reed search fails, the run stops and the gist keeps
   its last good list.
 - **Your own roles:** anything in `manual.json` is added at the top and dropped after its closing date.
+- **When it last ran:** the first role also carries `feed_updated` (for example `"2027-01-15T06:17:00Z"`). Mercury warns
+  once that is 2 or more days old. A list you write by hand can leave it out.
 
 ## Adding roles by hand (`manual.json`)
 
@@ -24,8 +26,9 @@ Builds `openings.json` for the Mercury app and uploads it to a GitHub gist every
 ]
 ```
 
-`firm` and `role` are required text. Dates must be written in quotes as `"2027-01-15"` (year-month-day); anything else,
-such as `20270115` or `15/01/2027`, skips that role (the rest still load). `"closes": ""` means rolling. Mercury puts each role in a group by the words in its `role` title, or in
+`firm` and `role` are required text. Dates must be written in quotes as `"2027-01-15"` (year-month-day), and `url` must
+start with `https://` or `http://`. `"closes": ""` means rolling. Any mistake, such as `20270115`, `15/01/2027` or a
+missing comma, stops the run: the error names each bad entry (or the line), and the gist keeps its last list. Mercury puts each role in a group by the words in its `role` title, or in
 `type` when the title matches no group (checked top to bottom; the first group that matches wins), and only shows the
 groups a student has switched on in Settings:
 
