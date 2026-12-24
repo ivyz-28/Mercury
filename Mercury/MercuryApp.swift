@@ -70,6 +70,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for window in NSApp.windows where window.canBecomeMain { window.close() }
     }
 
+    /// The Dock icon, "Open Mercury" or a clicked notification. macOS opens a window by itself only when none is showing,
+    /// and Settings counts as one.
+    func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if hasVisibleWindows {
+            if let window = Self.mainWindow { window.deminiaturize(nil) }
+            else { _ = app.delegate?.applicationOpenUntitledFile?(app) }   // SwiftUI's: makes the main window
+        }
+        return true
+    }
+
+    /// Mercury's window, also if it's in the Dock; nil if there's only Settings.
+    static var mainWindow: NSWindow? {
+        NSApp.windows.first {
+            $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) && $0.identifier?.rawValue != "com_apple_SwiftUI_Settings_window"
+        }
+    }
+
     /// Settings' choice for the whole app ("Match system" reliably switches back).
     static func applyAppearance(_ value: String) {
         NSApp.appearance = switch value {

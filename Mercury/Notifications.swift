@@ -32,7 +32,7 @@ final class NotificationClicks: NSObject, UNUserNotificationCenterDelegate {
             #endif
         case .showApp:
             #if os(macOS)
-            if !NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) { showMercury() }
+            if AppDelegate.mainWindow?.isVisible != true { showMercury() }
             #endif
         case nil: break
         }
