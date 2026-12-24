@@ -102,6 +102,25 @@ def location_text(locations):
     return " / ".join(shown) + (f" +{extra}" if extra > 0 else "")
 
 
+def said(values, *unknown):
+    """The values the source really gives, once each. It writes "not known" as "N/A", "Incomplete" or an empty list."""
+    values = values if isinstance(values, list) else []
+    return list(dict.fromkeys(v for v in values if isinstance(v, str) and v and v not in unknown))
+
+
+def filter_fields(listing):
+    """Optional keys for Mercury's filters (build 48 on; older builds ignore them). Left out when the source doesn't say."""
+    places = listing.get("locations", [])
+    fields = {
+        # Every place you follow, only when location_text shortened the list to "+N".
+        "locations": [p for p in places if any(k in p for k in LOCATION_KEYWORDS)] if " +" in location_text(places) else [],
+        "terms": said(listing.get("terms"), "N/A"),
+        "degrees": said(listing.get("degrees"), "Incomplete"),
+        "sponsorship": "".join(said([listing.get("sponsorship")], "Other")),
+    }
+    return {k: v for k, v in fields.items() if v}
+
+
 def to_opening(listing):
     return {
         "firm": listing["company_name"],
@@ -111,6 +130,7 @@ def to_opening(listing):
         "closes": None,
         "posted": dt.datetime.fromtimestamp(listing["date_posted"], dt.timezone.utc).strftime("%Y-%m-%d"),
         "url": listing.get("url", ""),
+        **filter_fields(listing),
     }
 
 
@@ -210,6 +230,11 @@ def manual_problems(m):
                 problems.append(f'"{key}" is "{v}", which isn\'t a real date written like "2027-01-15"')
         elif key == "url" and not re.match(r"https?://\S", v.strip(), re.I):
             problems.append(f'"url" is "{v}", which doesn\'t start with https://')
+    for key in ("locations", "terms", "degrees"):
+        if m.get(key) is not None and not (isinstance(m[key], list) and all(isinstance(v, str) for v in m[key])):
+            problems.append(f'"{key}" must be a list like ["..."], not {m[key]!r}')
+    if not isinstance(m.get("sponsorship") or "", str):
+        problems.append(f'"sponsorship" must be in quotes, not {m["sponsorship"]!r}')
     return problems
 
 
@@ -359,7 +384,8 @@ def self_test():
                        ({"firm": "X"}, "role"), ("not an object", "not an object"), ({"firm": "X", "role": "Y", "closes": "10/01/2027"}, "closes"),
                        ({"firm": "Num", "role": "R", "closes": 20270110}, "closes"), ({"firm": "Basic", "role": "R", "closes": "20270110"}, "closes"),
                        ({"firm": "Leap", "role": "R", "closes": "2027-02-29"}, "2027-02-29"), ({"firm": "P", "role": "R", "posted": "soon"}, "posted"),
-                       ({"firm": "L", "role": "R", "url": "www.example.com"}, "https://"), ({"firm": "T", "role": "R", "type": 1}, "type")]:
+                       ({"firm": "L", "role": "R", "url": "www.example.com"}, "https://"), ({"firm": "T", "role": "R", "type": 1}, "type"),
+                       ({"firm": "D", "role": "R", "degrees": "PhD"}, "degrees"), ({"firm": "S", "role": "R", "sponsorship": 1}, "sponsorship")]:
         error = manual_error(json.dumps([good, bad]))
         assert "entry 2" in error and words in error and "entry 1" not in error, error
     assert "entry 1" in (e := manual_error('[{"firm": "A"}, {"role": "B"}]')) and "entry 2" in e   # every mistake at once
@@ -394,6 +420,15 @@ def self_test():
              {"jobTitle": "Marketing Assistant Intern", "employerName": "Brand Co"}]
     got, _ = job_board_openings(lambda k: staff if k == "marketing internship" else [], today)
     assert [o["firm"] for o in got] == ["Brand Co"], got
+    # Fields for the app's filters: only what the source says, and never a reason to lose the role.
+    assert set(to_opening(base)) == {"firm", "role", "type", "location", "closes", "posted", "url", "terms"}
+    full = to_opening({**base, "terms": ["Spring 2027", "Spring 2027", "N/A"], "degrees": ["Bachelor's", "PhD"], "sponsorship": "Offers Sponsorship",
+                       "locations": ["London, UK", "Leeds, UK", "Paris, France", "York, UK"]})
+    assert (full["terms"], full["degrees"], full["sponsorship"]) == (["Spring 2027"], ["Bachelor's", "PhD"], "Offers Sponsorship"), full
+    assert full["location"] == "London, UK / Leeds, UK +2" and full["locations"] == ["London, UK", "Leeds, UK", "York, UK"], full
+    vague = {**base, "terms": ["N/A"], "degrees": ["Incomplete"], "sponsorship": "Other"}
+    for odd in (vague, {**vague, "degrees": []}, {**vague, "degrees": None, "sponsorship": None}, {**vague, "degrees": "PhD", "sponsorship": 3}):
+        assert not {"locations", "terms", "degrees", "sponsorship"} & set(safe_opening(odd, today)), odd
     # A broken source stops the upload instead of shrinking the feed.
     assert source_problem([base], [], 0, 0) and source_problem([], [], 21, 21)
     assert source_problem([base], [base], 20, 21) is None and source_problem([], [], 0, 0) is None

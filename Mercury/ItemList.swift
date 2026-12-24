@@ -45,6 +45,8 @@ struct ItemList<Top: View>: View {
     let filter: ItemKind?
     var filterName: String? = nil   // the filter's label as the colour key shows it ("Coursework", "Moodle", …)
     var search = ""
+    @Binding var roleFilters: RoleFilters
+    var filteredOut = 0             // rows the role filters leave out
     var noInterests = false
     var loading = false
     let top: Top
@@ -61,6 +63,17 @@ struct ItemList<Top: View>: View {
             }
             if tab == .open {
                 ForEach(problems, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+            }
+
+            if tab != .applied, roleFilters.isActive {
+                HStack {
+                    Label("Showing \(roleFilters.hideUnknown ? "only " : "")\(roleFilters.summary)\(roleFilters.hideUnknown ? "" : ", and roles that don't say"). "
+                          + (filteredOut == 1 ? "1 role is hidden." : "\(filteredOut) roles are hidden."),
+                          systemImage: "line.3.horizontal.decrease.circle.fill")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Clear filters") { roleFilters = .init() }.glassButton().controlSize(.small)
+                }
             }
 
             if let day = selectedDay {
@@ -120,6 +133,7 @@ struct ItemList<Top: View>: View {
         }
         if let filter { return "Nothing in \(filterName ?? filter.rawValue) here." }
         if loading { return "Loading your deadlines and roles…" }
+        if filteredOut > 0 { return "Your filters hide every role here." }
         switch tab {
         case .open: return noInterests ? "No role types chosen. Pick some under Settings → Roles to show." : "Nothing to show yet."
         case .starred: return "No starred roles. Click the star on a role to keep it here."

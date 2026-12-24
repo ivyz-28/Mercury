@@ -11,9 +11,25 @@ struct FilterMenu: View {
     @Binding var filter: ItemKind?
     var kinds = ItemKind.allCases
     var names: [ItemKind: String] = [:]   // same labels as the colour key
+    @Binding var roleFilters: RoleFilters
+    let options: [RoleFilters.Facet: [String]]
 
     var body: some View {
         Menu {
+            ForEach(RoleFilters.Facet.allCases) { f in
+                let ticked = roleFilters.values(f)
+                // Ticked values the list no longer has stay here, so they can be unticked.
+                let values = ticked.filter { !(options[f] ?? []).contains($0) } + (options[f] ?? [])
+                Menu(ticked.isEmpty ? f.rawValue : "\(f.rawValue): \(ticked.joined(separator: ", "))") {
+                    if values.isEmpty { Text("No role in the list says") }
+                    ForEach(values, id: \.self) { v in
+                        Toggle(v, isOn: Binding(get: { ticked.contains(v) }, set: { _ in roleFilters.toggle(v, in: f) }))
+                    }
+                }
+            }
+            Toggle("Keep roles that don't say", isOn: Binding(get: { !roleFilters.hideUnknown }, set: { roleFilters.hideUnknown = !$0 }))
+            Button("Clear filters") { roleFilters = .init() }.disabled(!roleFilters.isActive)
+            Divider()
             // A Picker inside a Menu shows a checkmark next to the active choice.
             Picker("Show", selection: $filter) {
                 Text("Everything").tag(ItemKind?.none)
@@ -21,11 +37,11 @@ struct FilterMenu: View {
             }
             .pickerStyle(.inline)
         } label: {
-            Label(filter.map { names[$0] ?? $0.rawValue } ?? "Everything",
-                  systemImage: filter == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-                .foregroundStyle(filter.map(\.color) ?? .secondary)
+            Label((filter.map { names[$0] ?? $0.rawValue } ?? (roleFilters.isActive ? "Filters on" : "Everything")),
+                  systemImage: filter == nil && !roleFilters.isActive ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                .foregroundStyle(filter.map(\.color) ?? (roleFilters.isActive ? Color.accentColor : .secondary))
         }
-        .help(filter.map { "Showing only \(names[$0] ?? $0.rawValue)" } ?? "Show everything")
+        .help("Show one type, or filter roles by location, season, degree and visa sponsorship")
     }
 }
 

@@ -727,6 +727,88 @@ final class ReminderButtonTests: XCTestCase {
     }
 }
 
+final class RoleFilterTests: XCTestCase {
+    private func role(_ firm: String = "F", location: String? = nil, locations: [String]? = nil, terms: [String]? = nil,
+                      degrees: [String]? = nil, sponsorship: String? = nil) -> Opening {
+        Opening(firm: firm, role: "R", type: nil, closes: nil, posted: nil, location: location, locations: locations, terms: terms,
+                degrees: degrees, sponsorship: sponsorship)
+    }
+    private func filters(_ ticks: [(RoleFilters.Facet, String)], hideUnknown: Bool = false) -> RoleFilters {
+        var f = RoleFilters()
+        for (facet, value) in ticks { f.toggle(value, in: facet) }
+        f.hideUnknown = hideUnknown
+        return f
+    }
+
+    func testAnyValueInAGroupAndEveryGroup() {
+        let summer = role(location: "London, UK", terms: ["Summer 2027"], degrees: ["Bachelor's", "Master's"])
+        XCTAssertTrue(RoleFilters().allows(summer))
+        XCTAssertTrue(filters([(.location, "London"), (.location, "Leeds")]).allows(summer))
+        XCTAssertFalse(filters([(.location, "Leeds")]).allows(summer))
+        XCTAssertTrue(filters([(.location, "London"), (.season, "Summer 2027"), (.degree, "Master's")]).allows(summer))
+        XCTAssertFalse(filters([(.location, "London"), (.season, "Fall 2027")]).allows(summer))
+    }
+
+    /// Before the new script is uploaded, and for Reed's roles, nothing is said: roles stay unless you ask otherwise.
+    func testRolesThatDontSayAreKeptUnlessAsked() {
+        let old = role(location: "London, UK")
+        for f in [RoleFilters.Facet.season, .degree, .visa] {
+            XCTAssertTrue(filters([(f, "x")]).allows(old), f.rawValue)
+            XCTAssertFalse(filters([(f, "x")], hideUnknown: true).allows(old), f.rawValue)
+        }
+        // How the source writes "not known".
+        let vague = role(location: "United Kingdom", terms: ["N/A"], degrees: ["Incomplete"], sponsorship: "Other")
+        for f in RoleFilters.Facet.allCases {
+            XCTAssertTrue(vague.values(f).isEmpty, f.rawValue)
+            XCTAssertTrue(filters([(f, "x")]).allows(vague), f.rawValue)
+        }
+        XCTAssertTrue(filters([], hideUnknown: true).allows(old))   // on its own it hides nothing
+        XCTAssertFalse(filters([], hideUnknown: true).isActive)
+    }
+
+    func testPlaces() {
+        XCTAssertEqual(role(location: "London, UK / Bristol, UK +2").values(.location), ["London", "Bristol"])
+        XCTAssertEqual(role(location: "London").values(.location), role(location: "London, United Kingdom").values(.location))
+        // "+1" may be the place you want, unless the whole list is there.
+        XCTAssertTrue(filters([(.location, "Leeds")]).allows(role(location: "London, UK / Bristol, UK +1")))
+        XCTAssertFalse(filters([(.location, "Leeds")], hideUnknown: true).allows(role(location: "London, UK / Bristol, UK +1")))
+        let full = ["London, UK", "Bristol, UK", "Leeds, UK"]
+        XCTAssertTrue(filters([(.location, "Leeds")], hideUnknown: true).allows(role(location: "London, UK / Bristol, UK +1", locations: full)))
+        XCTAssertFalse(filters([(.location, "York")]).allows(role(location: "London, UK / Bristol, UK +1", locations: full)))
+    }
+
+    func testOptions() {
+        let o = RoleFilters.options(in: [role(location: "Leeds, UK", terms: ["Fall 2027"]), role(location: "London, UK", terms: ["Summer 2027", "Summer 2027"]),
+                                         role(location: "London, UK", terms: ["Winter 2028", "Spring 2027"], sponsorship: "Other"), role()])
+        XCTAssertEqual(o[.location], ["London", "Leeds"])
+        XCTAssertEqual(o[.season], ["Spring 2027", "Summer 2027", "Fall 2027", "Winter 2028"])
+        XCTAssertEqual(o[.degree], [])
+        XCTAssertEqual(o[.visa], [])
+    }
+
+    func testSavedTextAndClearing() {
+        var f = filters([(.location, "London"), (.visa, "Offers Sponsorship")], hideUnknown: true)
+        XCTAssertEqual(RoleFilters(f.raw), f)
+        XCTAssertEqual(f.summary, "London, Offers Sponsorship")
+        f.toggle("London", in: .location); f.toggle("Offers Sponsorship", in: .visa)
+        XCTAssertFalse(f.isActive)
+        for raw in ["", "nonsense", "{}"] { XCTAssertFalse(RoleFilters(raw).isActive) }
+    }
+
+    /// Read from the feed, kept with a starred role, and a wrong shape loses only that field, not the role.
+    func testFieldsInTheFeed() throws {
+        let json = #"""
+        [{"firm":"A","role":"R","locations":["London, UK"],"terms":["Summer 2027"],"degrees":["PhD"],"sponsorship":"Offers Sponsorship"},
+         {"firm":"B","role":"R","terms":"Summer 2027","degrees":[1],"sponsorship":null,"locations":{}}, {"firm":"C","role":"R"}]
+        """#
+        let r = parseOpenings(Data(json.utf8), keyword: nil, now: .now).openings
+        XCTAssertEqual(r.map(\.firm), ["A", "B", "C"])
+        XCTAssertEqual(RoleFilters.Facet.allCases.map { r[0].values($0) }, [["London"], ["Summer 2027"], ["PhD"], ["Offers Sponsorship"]])
+        XCTAssertTrue(RoleFilters.Facet.allCases.allSatisfy { r[1].values($0).isEmpty && r[2].values($0).isEmpty })
+        XCTAssertEqual(try JSONDecoder().decode(Opening.self, from: JSONEncoder().encode(r[0])), r[0])
+    }
+}
+
 final class NewRoleTests: XCTestCase {
     private func roles(_ names: String...) -> [Opening] {
         names.map { Opening(firm: $0, role: "Intern", type: "Quant internship", closes: nil, posted: nil, location: "London, UK", url: "https://x/\($0)") }
@@ -766,11 +848,14 @@ final class NewRoleTests: XCTestCase {
         store.toggleApplied(all[1])
         let new = NewRoles.take(all, feed: feed, defaults: d)
         XCTAssertEqual(new.count, 3)
-        XCTAssertEqual(NewRoles.wanted(new, store: store, interests: [.quant]).map(\.firm), ["Seen"])
-        XCTAssertTrue(NewRoles.wanted(new, store: store, interests: [.law]).isEmpty)
+        var leeds = RoleFilters()
+        leeds.toggle("Leeds", in: .location)
+        XCTAssertTrue(NewRoles.wanted(new, store: store, interests: [.quant], filters: leeds).isEmpty)
+        XCTAssertEqual(NewRoles.wanted(new, store: store, interests: [.quant], filters: .init()).map(\.firm), ["Seen"])
+        XCTAssertTrue(NewRoles.wanted(new, store: store, interests: [.law], filters: .init()).isEmpty)
         // Role types switched on, and a backup restored that hides nothing: still nothing new.
         try store.restore(RoleStore(defaults: try freshDefaults()).backup)
-        XCTAssertTrue(NewRoles.wanted(NewRoles.take(all, feed: feed, defaults: d), store: store, interests: Set(ItemKind.allCases)).isEmpty)
+        XCTAssertTrue(NewRoles.wanted(NewRoles.take(all, feed: feed, defaults: d), store: store, interests: Set(ItemKind.allCases), filters: .init()).isEmpty)
     }
 
     /// After a week asleep: one notification, and it adds to one you haven't read.

@@ -8,6 +8,7 @@ import SwiftUI
 final class Loader {
     private(set) var deadlines: [Deadline] = []
     private(set) var openings: [Opening] = []
+    private(set) var filterOptions: [RoleFilters.Facet: [String]] = [:]   // worked out once per load, not per redraw
     private(set) var problems: [String] = []
     private(set) var loading = false
     private(set) var oaCompanies = OALinks.cached
@@ -88,7 +89,7 @@ final class Loader {
         #endif
         let new = NewRoles.take(openings, feed: feed)
         guard SharedStore.defaults.bool(forKey: NewRoles.key) else { return [] }
-        return NewRoles.wanted(new, store: store, interests: Interests.selected)
+        return NewRoles.wanted(new, store: store, interests: Interests.selected, filters: .saved)
     }
 
     /// For coming back to the window. Switching between apps used to download and redraw everything each time.
@@ -133,6 +134,7 @@ final class Loader {
         #endif
         deadlines = d.events
         openings = o.openings
+        filterOptions = RoleFilters.options(in: o.openings)
         store.migrate(o.openings)
         store.saveStarredDetails(from: o.openings)
         // A message means an old copy, or a list that stopped updating: neither has anything new.

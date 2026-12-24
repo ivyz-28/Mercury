@@ -9,6 +9,7 @@ struct ContentView: View {
     @AppStorage(SharedStore.calendarKey, store: SharedStore.defaults) private var moodleURL = ""
     @AppStorage(SharedStore.feedKey, store: SharedStore.defaults) private var feedURL = ""
     @AppStorage(Interests.key, store: SharedStore.defaults) private var interestsRaw = Interests.defaultRaw
+    @AppStorage(RoleFilters.key, store: SharedStore.defaults) private var roleFiltersRaw = ""
     @State private var search = ""
     @Environment(\.scenePhase) private var scenePhase
 
@@ -37,8 +38,8 @@ struct ContentView: View {
                     wide(width: width, lists: lists)
                 } else {
                     // Narrow: one scrolling list with the calendar on top, so the list is always reachable.
-                    list(lists[tab]!, top: VStack(alignment: .leading, spacing: 12) {
-                        calendar(lists[tab]!, cellHeight: 40, large: false)
+                    list(lists, top: VStack(alignment: .leading, spacing: 12) {
+                        calendar(lists[tab], cellHeight: 40, large: false)
                         Legend(filter: $filter, kinds: legendKinds, names: legendNames)
                         tabPicker(lists)
                     }.padding(.bottom, 8))
@@ -47,7 +48,8 @@ struct ContentView: View {
             .navigationTitle("Mercury")
             .searchable(text: $search, prompt: "Search roles and coursework")
             .toolbar {
-                ToolbarItem { FilterMenu(filter: $filter, kinds: legendKinds, names: legendNames).labelStyle(.titleAndIcon) }
+                ToolbarItem { FilterMenu(filter: $filter, kinds: legendKinds, names: legendNames,
+                                         roleFilters: roleFilters, options: loader.filterOptions).labelStyle(.titleAndIcon) }
                 ToolbarItem { RefreshButton(loader: loader) }
                 ToolbarItem {
                     Button { showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
@@ -103,23 +105,23 @@ struct ContentView: View {
     #endif
 
     /// Wide and full screen: the calendar column grows with the window (up to 560 pt) so it fills the space.
-    private func wide(width: CGFloat, lists: [Tab: [Item]]) -> some View {
+    private func wide(width: CGFloat, lists: Lists) -> some View {
         let column = min(max(320, width * 0.36), 560)
         let roomy = width > 1200
         return HStack(alignment: .top, spacing: roomy ? 32 : 24) {
             ScrollView {
                 VStack(alignment: .leading, spacing: roomy ? 22 : 14) {
-                    calendar(lists[tab]!, cellHeight: max(40, column / 7 * 0.82), large: column > 420)
+                    calendar(lists[tab], cellHeight: max(40, column / 7 * 0.82), large: column > 420)
                     Legend(filter: $filter, kinds: legendKinds, names: legendNames)
                     // Every card follows the search and the filter, like the tabs.
-                    SummaryCards(items: lists[.open]!, store: store, starredCount: lists[.starred]!.count,
-                                 appliedCount: lists[.applied]!.count, large: roomy)
+                    SummaryCards(items: lists[.open], store: store, starredCount: lists[.starred].count,
+                                 appliedCount: lists[.applied].count, large: roomy)
                 }
             }
             .frame(width: column)
             VStack(alignment: .leading, spacing: 12) {
                 tabPicker(lists)
-                list(lists[tab]!, top: EmptyView())
+                list(lists, top: EmptyView())
             }
         }
         .padding(roomy ? 28 : 16)
@@ -131,14 +133,15 @@ struct ContentView: View {
         MonthCalendar(month: $month, selectedDay: $selectedDay, items: items, cellHeight: cellHeight, large: large)
     }
 
-    private func tabPicker(_ lists: [Tab: [Item]]) -> some View {
-        GlassTabBar(options: Tab.allCases.map { .init(value: $0, title: "\($0.rawValue) (\(lists[$0]!.count))", icon: $0.icon) },
+    private func tabPicker(_ lists: Lists) -> some View {
+        GlassTabBar(options: Tab.allCases.map { .init(value: $0, title: "\($0.rawValue) (\(lists[$0].count))", icon: $0.icon) },
                     selection: $tab)
     }
 
-    private func list<Top: View>(_ items: [Item], top: Top) -> some View {
-        ItemList(items: items, tab: tab, selectedDay: $selectedDay, problems: loader.problems, filter: filter,
+    private func list<Top: View>(_ lists: Lists, top: Top) -> some View {
+        ItemList(items: lists[tab], tab: tab, selectedDay: $selectedDay, problems: loader.problems, filter: filter,
                  filterName: filter.map { legendNames[$0] ?? $0.rawValue }, search: search,
+                 roleFilters: roleFilters, filteredOut: lists.filteredOut[tab] ?? 0,
                  noInterests: Interests.decode(interestsRaw).isEmpty,
                  // `loading` last: once there's data it isn't read, so a reload redraws the window once, not twice.
                  loading: deadlines.isEmpty && openings.isEmpty && loader.loading, top: top)
@@ -213,13 +216,30 @@ struct ContentView: View {
         }
     }
 
-    /// Every tab's rows after the filter and search, worked out once per redraw (the tab names, calendar, list and
+    private var roleFilters: Binding<RoleFilters> {
+        Binding(get: { RoleFilters(roleFiltersRaw) }, set: { roleFiltersRaw = $0.raw })
+    }
+
+    struct Lists {
+        var rows: [Tab: [Item]] = [:]
+        var filteredOut: [Tab: Int] = [:]   // rows left out by RoleFilters alone, so the list can say so
+        subscript(tab: Tab) -> [Item] { rows[tab] ?? [] }
+    }
+
+    /// Every tab's rows after the filters and search, worked out once per redraw (the tab names, calendar, list and
     /// cards all use them; working each out separately rebuilt every row about 7 times per keystroke).
-    private func lists() -> [Tab: [Item]] {
+    private func lists() -> Lists {
         let searching = !searchTokens(search).isEmpty   // cutting up every row's words for an empty search took a third of a redraw
-        return Dictionary(uniqueKeysWithValues: Tab.allCases.map { t in
-            (t, items(for: t).filter { matches($0.kind) && (!searching || rowMatchesSearch($0)) })
-        })
+        let filters = roleFilters.wrappedValue
+        var lists = Lists()
+        for t in Tab.allCases {
+            let found = items(for: t).filter { matches($0.kind) && (!searching || rowMatchesSearch($0)) }
+            // Applied lists everything, as with the role types, so no application is lost. Coursework has no `opening`.
+            let rows = t == .applied || !filters.isActive ? found : found.filter { $0.opening.map(filters.allows) ?? true }
+            lists.rows[t] = rows
+            lists.filteredOut[t] = found.count - rows.count
+        }
+        return lists
     }
 
     /// Every word typed must start a word somewhere in the row (name, role, course, place, type, note,

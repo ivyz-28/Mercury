@@ -8,7 +8,7 @@ enum NewRoles {
     private static let notificationID = "newroles"
 
     /// The roles that were never in this list before. Notes every role as seen, whether or not you'd be told about it:
-    /// so switching this on, changing the role types or restoring a backup never brings up old ones, and a role that
+    /// so switching this on, changing role types or filters, or restoring a backup never brings up old ones, and a role that
     /// leaves the list and comes back isn't new again. The first load of a list only notes what's there.
     /// shortcut: seen roles are never forgotten (24 letters each); drop ones unseen for a year if this ever gets big.
     static func take(_ openings: [Opening], feed: String, defaults: UserDefaults = SharedStore.defaults) -> [Opening] {
@@ -22,9 +22,9 @@ enum NewRoles {
         return new
     }
 
-    /// The ones to tell you about: not hidden, not applied for, and of a type chosen in Settings.
-    static func wanted(_ new: [Opening], store: RoleStore, interests: Set<ItemKind>) -> [Opening] {
-        new.filter { !store.hidden.contains($0.id) && store.applied[$0.id] == nil && interests.contains($0.kind) }
+    /// The ones to tell you about: not hidden, not applied for, of a type chosen in Settings, and let through by your filters.
+    static func wanted(_ new: [Opening], store: RoleStore, interests: Set<ItemKind>, filters: RoleFilters) -> [Opening] {
+        new.filter { !store.hidden.contains($0.id) && store.applied[$0.id] == nil && interests.contains($0.kind) && filters.allows($0) }
     }
 
     /// One notification however many roles there are. `earlier`: firms (one per role) of the last one, if it's still unread.

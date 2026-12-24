@@ -336,6 +336,11 @@ struct Opening: Codable, Identifiable, Equatable {
     let posted: Date?     // when the role was listed (the auto feed has no deadlines)
     var location: String? = nil   // e.g. "London, UK" or "London, UK / Bristol, UK +1"
     var url: String? = nil        // application page
+    // For RoleFilters, only when the source says (feed script from build 48; not Reed's roles).
+    var locations: [String]? = nil    // every place, when `location` had to leave some out
+    var terms: [String]? = nil        // e.g. ["Summer 2027"]
+    var degrees: [String]? = nil      // e.g. ["Bachelor's", "Master's"]
+    var sponsorship: String? = nil    // e.g. "Offers Sponsorship"
 
     /// The application page, only if it's a web link (the feed is outside data).
     var applyURL: URL? {
@@ -361,7 +366,7 @@ struct Opening: Codable, Identifiable, Equatable {
 }
 
 extension Opening {
-    private enum Keys: String, CodingKey { case firm, role, type, closes, posted, location, url }
+    private enum Keys: String, CodingKey { case firm, role, type, closes, posted, location, url, locations, terms, degrees, sponsorship }
 
     /// Lenient: an empty or missing date means none ("closes": "" is a rolling role). A missing firm or role,
     /// or a date that isn't yyyy-MM-dd, throws, and parseOpenings skips just that entry.
@@ -378,7 +383,11 @@ extension Opening {
         self.init(firm: try c.decode(String.self, forKey: .firm), role: try c.decode(String.self, forKey: .role),
                   type: try? c.decodeIfPresent(String.self, forKey: .type), closes: try date(.closes), posted: try date(.posted),
                   location: try? c.decodeIfPresent(String.self, forKey: .location),
-                  url: try? c.decodeIfPresent(String.self, forKey: .url))
+                  url: try? c.decodeIfPresent(String.self, forKey: .url),
+                  locations: try? c.decodeIfPresent([String].self, forKey: .locations),
+                  terms: try? c.decodeIfPresent([String].self, forKey: .terms),
+                  degrees: try? c.decodeIfPresent([String].self, forKey: .degrees),
+                  sponsorship: try? c.decodeIfPresent(String.self, forKey: .sponsorship))
     }
 
     /// Written the way the feed writes it, so the reader above loads it back (starred roles are saved like this).
@@ -394,6 +403,10 @@ extension Opening {
         try c.encodeIfPresent(posted.map(day), forKey: .posted)
         try c.encodeIfPresent(location, forKey: .location)
         try c.encodeIfPresent(url, forKey: .url)
+        try c.encodeIfPresent(locations, forKey: .locations)
+        try c.encodeIfPresent(terms, forKey: .terms)
+        try c.encodeIfPresent(degrees, forKey: .degrees)
+        try c.encodeIfPresent(sponsorship, forKey: .sponsorship)
     }
 
     static let dayFormat: DateFormatter = {
