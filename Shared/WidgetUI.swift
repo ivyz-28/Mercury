@@ -240,6 +240,7 @@ struct DeadlinesView: View {
 
     private func content(limit: Int, threeLine: Bool) -> some View {
         let upcoming = self.upcoming   // filtered once per draw
+        let limit = entry.message == nil ? limit : max(1, limit - 1)   // the message takes a row; pages must match, or rows get skipped
         let offset = scrollOffset(kind: widgetStateKey("MoodleDeadlines", family), count: upcoming.count, limit: limit,
                                   override: pageOverride.map { $0 * limit })
         return VStack(alignment: .leading, spacing: 6) {
@@ -261,7 +262,7 @@ struct DeadlinesView: View {
                 Text("Nothing due").font(WidgetStyle.rowTitle).foregroundStyle(.secondary)
             }
             if !upcoming.isEmpty {
-                ForEach(upcoming.dropFirst(offset).prefix(entry.message == nil ? limit : max(1, limit - 1))) { d in
+                ForEach(upcoming.dropFirst(offset).prefix(limit)) { d in
                     // Medium/Large: tapping opens it in Moodle or Canvas (small widgets open the app).
                     if !small, let url = d.pageURL {
                         Link(destination: url) { row(d, threeLine: threeLine) }.buttonStyle(.plain)
@@ -365,6 +366,7 @@ struct OpeningsView: View {
 
     private func content(limit: Int, threeLine: Bool) -> some View {
         let shown = self.shown   // filtered and sorted once per draw, not at each of its five uses below
+        let limit = entry.message == nil ? limit : max(1, limit - 1)   // the message takes a row; pages must match, or rows get skipped
         let offset = scrollOffset(kind: stateKey, count: shown.count, limit: limit,
                                   override: pageOverride.map { $0 * limit })
         return VStack(alignment: .leading, spacing: 6) {
@@ -391,7 +393,7 @@ struct OpeningsView: View {
                          : interests.isEmpty ? "Choose role types in Mercury's Settings" : filter == nil ? "No roles posted this week" : "No new roles in \(filter!.rawValue) this week")
                         .font(WidgetStyle.rowTitle).foregroundStyle(.secondary)
                 }
-                ForEach(shown.dropFirst(offset).prefix(entry.message == nil ? limit : max(1, limit - 1)), id: \.rowID) { o in
+                ForEach(shown.dropFirst(offset).prefix(limit), id: \.rowID) { o in
                     // Medium/Large: tapping a role opens its application page (small widgets open the app).
                     if !small, let url = o.applyURL {
                         Link(destination: url) { row(o, threeLine: threeLine) }

@@ -120,10 +120,13 @@ struct Backup: Codable {
         (self.starred, self.starredRoles, self.hidden, self.applied, self.submitted) = (starred, starredRoles, hidden, applied, submitted)
     }
 
+    /// Read back before it's handed over: a file Restore would refuse must fail now, while the data is still here.
     func fileData() throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(self)
+        let data = try encoder.encode(self)
+        _ = try Backup(reading: data)
+        return data
     }
 }
 
@@ -149,14 +152,9 @@ final class RoleStore {
         let stars = Self.load(Set<String>.self, "roles.starred", defaults) ?? []
         starred = stars
         // Only for roles still starred: build 44 can unstar one without knowing about its details.
-        starredRoles = (Self.load([String: Lenient<Opening>].self, "roles.starredDetails", defaults) ?? [:])
-            .compactMapValues(\.value).filter { stars.contains($0.key) }
+        starredRoles = Self.loadEntries(Opening.self, "roles.starredDetails", defaults).filter { stars.contains($0.key) }
         hidden = Self.load(Set<String>.self, "roles.hidden", defaults) ?? []
-        // One by one, so an entry this build can't read doesn't take every other application with it.
-        let entries = Self.load([String: Lenient<AppliedRole>].self, "roles.applied", defaults) ?? [:]
-        let readable = entries.compactMapValues(\.value)
-        if readable.count != entries.count { Self.keepUnreadable("roles.applied", defaults) }
-        applied = readable
+        applied = Self.loadEntries(AppliedRole.self, "roles.applied", defaults)
         submitted = Self.load(Set<String>.self, "moodle.submitted", defaults) ?? []
         // Build 34: coursework IDs dropped the "|<start time>" suffix (they're the calendar's UID now).
         // Keep the old ID too: recurring events still use it.
@@ -276,6 +274,14 @@ final class RoleStore {
         guard let data = defaults.data(forKey: key) else { return nil }
         guard let value = try? JSONDecoder().decode(T.self, from: data) else { keepUnreadable(key, defaults); return nil }
         return value
+    }
+
+    /// One by one, so an entry this build can't read doesn't take every other one with it.
+    private static func loadEntries<T: Decodable>(_ type: T.Type, _ key: String, _ defaults: UserDefaults) -> [String: T] {
+        let entries = load([String: Lenient<T>].self, key, defaults) ?? [:]
+        let readable = entries.compactMapValues(\.value)
+        if readable.count != entries.count { keepUnreadable(key, defaults) }
+        return readable
     }
 
     // shortcut: keeps only the first unreadable copy of each key; enough while a newer build is the only cause.

@@ -3,6 +3,21 @@
 
 import XCTest
 
+private var settingsMade = 0
+
+private extension XCTestCase {
+    /// Empty settings, never your saved data. Numbered, not random, names: macOS keeps an (empty) file in
+    /// ~/Library/Preferences for each name, so every run reuses the same few.
+    func freshDefaults() throws -> UserDefaults {
+        settingsMade += 1
+        let name = "mercury.tests.\(settingsMade)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defaults.removePersistentDomain(forName: name)
+        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        return defaults
+    }
+}
+
 final class ICSTests: XCTestCase {
     private func calendar(_ events: String) -> String { "BEGIN:VCALENDAR\r\n\(events)END:VCALENDAR\r\n" }
     private func event(_ uid: String, _ summary: String, _ start: String) -> String {
@@ -200,17 +215,14 @@ private final class StubServer: URLProtocol {
 
 final class FeedCacheTests: XCTestCase {
     private var defaults: UserDefaults!
-    private var suite = ""
 
-    override func setUp() {
-        suite = "mercury.tests.\(UUID())"
-        defaults = UserDefaults(suiteName: suite)
+    override func setUpWithError() throws {
+        defaults = try freshDefaults()
         URLProtocol.registerClass(StubServer.self)
         (StubServer.hits, StubServer.online, StubServer.body) = (0, true, Data("one".utf8))
     }
     override func tearDown() {
         URLProtocol.unregisterClass(StubServer.self)
-        defaults.removePersistentDomain(forName: suite)
     }
 
     private func load(maxAge: TimeInterval) async -> (String, String?) {
@@ -309,7 +321,7 @@ final class UrgencyTests: XCTestCase {
 
 final class RoleStoreTests: XCTestCase {
     func testOldIDsMoveToNewOnes() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "mercury.tests.\(UUID())"))
+        let defaults = try freshDefaults()
         let role = Opening(firm: "F", role: "R", type: nil, closes: Opening.dayFormat.date(from: "2099-01-01"), posted: nil, url: "https://x")
         defaults.set(try JSONEncoder().encode(Set([role.legacyID])), forKey: "roles.starred")
         defaults.set(try JSONEncoder().encode(Set(["1@m|4095000000.0"])), forKey: "moodle.submitted")
@@ -324,7 +336,7 @@ final class RoleStoreTests: XCTestCase {
     }
 
     func testMigrationNeverReplacesANewerApplication() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "mercury.tests.\(UUID())"))
+        let defaults = try freshDefaults()
         let role = Opening(firm: "F", role: "R", type: nil, closes: Opening.dayFormat.date(from: "2099-01-01"), posted: nil, url: "https://x")
         let json = "{\"\(role.legacyID)\":\(applied(role.legacyID, stage: "Applied", notes: "old")),"
             + "\"\(role.id)\":\(applied(role.id, stage: "Offer", notes: "new"))}"
@@ -336,7 +348,7 @@ final class RoleStoreTests: XCTestCase {
     }
 
     func testAnApplicationThisBuildCantReadIsKept() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "mercury.tests.\(UUID())"))
+        let defaults = try freshDefaults()
         // A stage from a newer build, and an entry missing its firm.
         let json = #"{"a":\#(applied("a", stage: "Rejected", notes: "n")),"b":{"id":"b"}}"#
         defaults.set(Data(json.utf8), forKey: "roles.applied")
@@ -350,25 +362,24 @@ final class RoleStoreTests: XCTestCase {
     }
 
     func testOnlyTheAppMovesOldSettings() throws {
-        let old = try XCTUnwrap(UserDefaults(suiteName: "mercury.tests.\(UUID())"))
+        let old = try freshDefaults()
         old.set(try JSONEncoder().encode(Set(["real"])), forKey: "roles.starred")
-        let test = RoleStore(defaults: try XCTUnwrap(UserDefaults(suiteName: "mercury.tests.\(UUID())")))
+        let test = RoleStore(defaults: try freshDefaults())
         XCTAssertTrue(test.starred.isEmpty)   // the test-data store starts empty
-        let app = RoleStore(defaults: try XCTUnwrap(UserDefaults(suiteName: "mercury.tests.\(UUID())")), moveFrom: old)
+        let app = RoleStore(defaults: try freshDefaults(), moveFrom: old)
         XCTAssertEqual(app.starred, ["real"])
     }
 }
 
 final class StarredRoleTests: XCTestCase {
     private func store(_ defaults: UserDefaults) -> RoleStore { RoleStore(defaults: defaults) }
-    private func suite() throws -> UserDefaults { try XCTUnwrap(UserDefaults(suiteName: "mercury.tests.\(UUID())")) }
     private func role(_ firm: String, closes: String? = nil, posted: String? = nil, location: String? = nil) -> Opening {
         Opening(firm: firm, role: "R", type: "Quant internship", closes: closes.flatMap(Opening.dayFormat.date),
                 posted: posted.flatMap(Opening.dayFormat.date), location: location, url: "https://x/\(firm)")
     }
 
     func testAStarredRoleKeepsItsDetailsAfterItLeavesTheList() throws {
-        let defaults = try suite()
+        let defaults = try freshDefaults()
         let a = role("A", closes: "2099-01-10", posted: "2026-12-01", location: "London, UK"), b = role("B")
         store(defaults).toggleStar(a)
         let reloaded = store(defaults)
@@ -383,7 +394,7 @@ final class StarredRoleTests: XCTestCase {
 
     /// Build 44 saved only the star: the next load fills in the details, and a role already gone is left alone.
     func testStarsFromBuild44GetDetailsAtTheNextLoad() throws {
-        let defaults = try suite()
+        let defaults = try freshDefaults()
         let a = role("A")
         defaults.set(try JSONEncoder().encode(Set([a.id, "gone|R|https://gone"])), forKey: "roles.starred")
         let s = store(defaults)
@@ -396,8 +407,33 @@ final class StarredRoleTests: XCTestCase {
         XCTAssertEqual(store(defaults).starredRoles[a.id]?.closes, Opening.dayFormat.date(from: "2099-02-02"))
     }
 
+    /// Mercury can run for days: saving after the Mac moved to another time zone must not move the closing date.
+    func testDatesKeepTheirDayInAnotherTimeZone() throws {
+        let home = NSTimeZone.default
+        defer { NSTimeZone.default = home }
+        let zones = ["Europe/London", "Asia/Hong_Kong", "America/Los_Angeles", "Pacific/Auckland", "Pacific/Honolulu"]
+        for from in zones {
+            NSTimeZone.default = TimeZone(identifier: from)!
+            let a = role("A", closes: "2099-01-10", posted: "2026-07-01")
+            for to in zones {
+                NSTimeZone.default = TimeZone(identifier: to)!
+                let text = String(decoding: try JSONEncoder().encode(a), as: UTF8.self)
+                XCTAssertTrue(text.contains("\"2099-01-10\"") && text.contains("\"2026-07-01\""), "\(from) to \(to): \(text)")
+            }
+        }
+    }
+
+    func testDetailsThisBuildCantReadAreKept() throws {
+        let defaults = try freshDefaults()
+        let json = Data(#"{"A|R|":{"firm":"A","role":"R"},"B|R|":{"firm":"B"}}"#.utf8)
+        defaults.set(json, forKey: "roles.starredDetails")
+        defaults.set(try JSONEncoder().encode(Set(["A|R|", "B|R|"])), forKey: "roles.starred")
+        XCTAssertEqual(store(defaults).starredRoles.count, 1)
+        XCTAssertEqual(defaults.data(forKey: "roles.starredDetails.unreadable"), json)
+    }
+
     func testAnEmptyListKeepsTheDetails() throws {
-        let defaults = try suite()
+        let defaults = try freshDefaults()
         let s = store(defaults)
         s.toggleStar(role("A"))
         s.saveStarredDetails(from: [])
@@ -413,11 +449,10 @@ final class StarredRoleTests: XCTestCase {
 final class BackupTests: XCTestCase {
     private let link = "https://moodle.example.ac.uk/calendar/export_execute.php?userid=7&authtoken=SECRETTOKEN&preset_what=all"
 
-    private func suite() throws -> UserDefaults { try XCTUnwrap(UserDefaults(suiteName: "mercury.tests.\(UUID())")) }
 
     /// One of everything, saved next to a private calendar link.
     private func filledDefaults() throws -> UserDefaults {
-        let defaults = try suite()
+        let defaults = try freshDefaults()
         defaults.set(link, forKey: SharedStore.calendarKey)
         let store = RoleStore(defaults: defaults)
         store.toggleStar(Opening(firm: "A", role: "R", type: "Quant internship", closes: Opening.dayFormat.date(from: "2099-01-10"),
@@ -443,7 +478,7 @@ final class BackupTests: XCTestCase {
     func testRoundTrip() throws {
         let original = RoleStore(defaults: try filledDefaults())
         let file = try original.backup.fileData()
-        let other = try suite()
+        let other = try freshDefaults()
         other.set("https://other.example/calendar", forKey: SharedStore.calendarKey)
         let target = RoleStore(defaults: other)
         target.setHidden("old|R|", true)                       // replaced, not merged
@@ -470,6 +505,13 @@ final class BackupTests: XCTestCase {
         let text = String(decoding: try RoleStore(defaults: try filledDefaults()).backup.fileData(), as: UTF8.self)
         for secret in [link, "SECRETTOKEN", "authtoken", "userid", "export_execute"] { XCTAssertFalse(text.contains(secret), secret) }
         XCTAssertTrue(text.contains("\"formatVersion\" : 1"))
+    }
+
+    /// Never hands over a file that Restore would refuse later, when the data may be gone.
+    func testAFileThatCouldNotBeRestoredIsNotMade() throws {
+        let defaults = try freshDefaults()
+        defaults.set(Data(#"{"x":{"id":"y","firm":"F","role":"R","kind":"Quant","appliedOn":700000000}}"#.utf8), forKey: "roles.applied")
+        XCTAssertThrowsError(try RoleStore(defaults: defaults).backup.fileData())
     }
 
     /// Every bad file is refused before anything is written.
@@ -533,6 +575,20 @@ final class ReminderTests: XCTestCase {
         XCTAssertEqual(second[1].fireDate, now.addingTimeInterval(48 * 3600))
     }
 
+    /// Its time passed while the Mac slept: a reload at wake must leave it to show, not remove it for good.
+    func testAReminderWaitingToShowIsLeftAlone() {
+        let deadlines = [due("a", hours: 26), due("later", hours: 72)]
+        let sent = Set(Reminders.plan(deadlines, submitted: [], lead: 86400, now: now).map(\.record))
+        let wake = now.addingTimeInterval(8 * 3600)
+        func waiting(_ submitted: Set<String> = [], lead: Int = 86400) -> [String] {
+            Reminders.due(deadlines, submitted: submitted, lead: lead, now: wake, sent: sent).map { String($0.prefix(10)) }
+        }
+        XCTAssertEqual(waiting(), ["deadline.a"])
+        XCTAssertEqual(Reminders.plan(deadlines, submitted: [], lead: 86400, now: wake, sent: sent).map(\.id), ["deadline.later"])
+        XCTAssertTrue(waiting(["a"]).isEmpty)       // submitted since: removed
+        XCTAssertTrue(waiting(lead: 0).isEmpty)     // reminders turned off: removed
+    }
+
     func testOffAndNonDeadlines() {
         XCTAssertTrue(Reminders.plan([due("a", hours: 30)], submitted: [], lead: 0, now: now).isEmpty)
         XCTAssertTrue(Reminders.plan([due("a", hours: 30, title: "Lecture")], submitted: [], lead: 3600, now: now).isEmpty)
@@ -549,7 +605,7 @@ final class ApplicationStageTests: XCTestCase {
     func testApplicationsSavedBeforeStagesStillLoad() throws {
         // Saved by build 33, before stages and notes existed.
         let old = #"{"F|R|https:\/\/x":{"id":"F|R|https:\/\/x","firm":"F","role":"R","kind":"Quant","appliedOn":700000000}}"#
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "mercury.tests.\(UUID())"))
+        let defaults = try freshDefaults()
         defaults.set(Data(old.utf8), forKey: "roles.applied")
         let store = RoleStore(defaults: defaults)
         XCTAssertEqual(store.applied.count, 1)

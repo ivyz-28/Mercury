@@ -50,6 +50,12 @@ enum Reminders {
             .prefix(limit).map { $0 }
     }
 
+    /// Records of reminders whose time has come and that were already handed to macOS. One may still be waiting to show
+    /// (the Mac just woke up, or it was set a second ago), and `plan` won't add it again, so it must not be removed.
+    static func due(_ deadlines: [Deadline], submitted: Set<String>, lead: Int, now: Date, sent: Set<String>) -> Set<String> {
+        Set(plan(deadlines, submitted: submitted, lead: lead, now: now).filter { $0.fireDate == now }.map(\.record)).intersection(sent)
+    }
+
     /// Runs one at a time: a reload and a submitted tick both reschedule, and an older run finishing last could
     /// otherwise bring back a reminder the newer one removed.
     @MainActor private static var last: Task<Void, Never>?
@@ -67,14 +73,16 @@ enum Reminders {
 
     @MainActor private static func replace(_ deadlines: [Deadline], submitted: Set<String>, lead: Int) async {
         let center = UNUserNotificationCenter.current()
-        let pending = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(prefix) }
-        center.removePendingNotificationRequests(withIdentifiers: pending)
+        let pending = await center.pendingNotificationRequests().filter { $0.identifier.hasPrefix(prefix) }
         let now = Date.now
         let defaults = SharedStore.defaults
         // Forget reminders for deadlines that have passed (the record ends in the due time).
         var sent = Set((defaults.stringArray(forKey: sentKey) ?? []).filter {
             $0.split(separator: "|").last.flatMap { Double($0) }.map { Date(timeIntervalSince1970: $0) > now } ?? false
         })
+        let due = Self.due(deadlines, submitted: submitted, lead: lead, now: now, sent: sent)
+        center.removePendingNotificationRequests(withIdentifiers: pending
+            .filter { !due.contains($0.content.userInfo["record"] as? String ?? "") }.map(\.identifier))
         var plans = plan(deadlines, submitted: submitted, lead: lead, now: now, sent: sent)
         // No record yet: reminders were on in a build without records. Note the late ones as sent instead of firing
         // them all at once. Trade-off: one that build skipped (added inside the window) is not sent now either.
@@ -89,6 +97,7 @@ enum Reminders {
             content.title = p.title
             content.body = p.body
             content.sound = .default
+            content.userInfo = ["record": p.record]
             // A time from now, not a wall-clock time: it doesn't move when the Mac changes time zone or the clocks go back.
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, p.fireDate.timeIntervalSince(now)), repeats: false)
             if (try? await center.add(UNNotificationRequest(identifier: p.id, content: content, trigger: trigger))) != nil {

@@ -377,11 +377,14 @@ extension Opening {
     /// Written the way the feed writes it, so the reader above loads it back (starred roles are saved like this).
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
+        // Dates are midnight in the time zone they were read in, and the Mac may have moved since. 13 hours after
+        // midnight, UTC is on that same day for every zone from UTC-10 to UTC+13, wherever the Mac is now.
+        func day(_ date: Date) -> String { date.addingTimeInterval(13 * 3600).formatted(.iso8601.year().month().day()) }
         try c.encode(firm, forKey: .firm)
         try c.encode(role, forKey: .role)
         try c.encodeIfPresent(type, forKey: .type)
-        try c.encodeIfPresent(closes.map(Opening.dayFormat.string), forKey: .closes)
-        try c.encodeIfPresent(posted.map(Opening.dayFormat.string), forKey: .posted)
+        try c.encodeIfPresent(closes.map(day), forKey: .closes)
+        try c.encodeIfPresent(posted.map(day), forKey: .posted)
         try c.encodeIfPresent(location, forKey: .location)
         try c.encodeIfPresent(url, forKey: .url)
     }

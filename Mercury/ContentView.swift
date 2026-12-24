@@ -252,7 +252,7 @@ struct ContentView: View {
         if showSettings {
             guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }   // cancelled: another key was pressed
         }
-        await loader.reload()
+        Task { await loader.reload() }   // its own task: closing the window mustn't cancel it, the reminders need the result
     }
 }
 

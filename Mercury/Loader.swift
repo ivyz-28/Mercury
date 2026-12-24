@@ -11,7 +11,7 @@ final class Loader {
     private(set) var problems: [String] = []
     private(set) var loading = false
     private(set) var oaCompanies = OALinks.cached
-    private var reloads = 0   // the newest reload wins: an older or cancelled one never overwrites it
+    private var reloads = 0   // the newest reload wins: an older one never overwrites it
     private var loaded = false
 
     /// Stars, hides, applications and submitted ticks: one copy shared by every window (⌘N), so windows never
@@ -24,6 +24,7 @@ final class Loader {
         UserDefaults.standard.removePersistentDomain(forName: "mercury.testdata")
         return RoleStore(defaults: UserDefaults(suiteName: "mercury.testdata")!)
     }()
+    private var loadedTestData = false   // what `deadlines` holds now, which lags behind the switch until the reload ends
     private var useTestData: Bool { UserDefaults.standard.bool(forKey: "debug.useTestData") }   // Developer menu in the menu bar
     var store: RoleStore { useTestData ? Self.testStore : savedStore }
     #else
@@ -55,7 +56,7 @@ final class Loader {
     /// Deadline reminders follow the loaded deadlines, the submitted ticks and the Settings choice.
     func scheduleReminders() async {
         #if DEBUG
-        if useTestData { return }   // never remind about test data, and leave the real reminders in place
+        if useTestData || loadedTestData { return }   // never remind about test data, and leave the real reminders in place
         #endif
         await Reminders.schedule(deadlines, submitted: store.submitted, lead: SharedStore.defaults.integer(forKey: Reminders.key))
     }
@@ -73,7 +74,8 @@ final class Loader {
         let o: (openings: [Opening], message: String?)
         var moodleMissing = calendarLinks(calendars).isEmpty, feedMissing = feed.isEmpty
         #if DEBUG
-        if useTestData {
+        let testData = useTestData
+        if testData {
             (d, o) = (TestFixtures.appDeadlines, TestFixtures.appOpenings)
             oaCompanies = TestFixtures.prepCompanies
             (moodleMissing, feedMissing) = (false, false)
@@ -87,9 +89,12 @@ final class Loader {
         async let ol = loadOpenings(urlString: feed, keyword: nil)
         (d, o) = await (dl, ol)
         #endif
-        // A newer reload started (links changed, test data switched) or this one was cancelled: its results are stale.
-        guard mine == reloads, !Task.isCancelled else { return }
+        // A newer reload started (links changed, test data switched): these results are stale.
+        guard mine == reloads else { return }
         loaded = true
+        #if DEBUG
+        loadedTestData = testData
+        #endif
         deadlines = d.events
         openings = o.openings
         store.migrate(o.openings)
