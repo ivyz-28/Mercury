@@ -85,8 +85,7 @@ struct ItemList<Top: View>: View {
                     section("Spring weeks", rest.filter { $0.kind == .spring })
                     section("Internships", rest.filter { !$0.kind.isCoursework && $0.kind != .spring })
                 case .applied:
-                    // Furthest along first: offers, then interviews, online tests, and plain applications.
-                    ForEach(AppliedRole.Stage.allCases.reversed()) { stage in
+                    ForEach(AppliedRole.Stage.listOrder) { stage in
                         let rows = items.filter { i in i.appliedID.flatMap { store.applied[$0]?.currentStage } == stage }
                         if !rows.isEmpty {
                             Section {
@@ -228,6 +227,9 @@ struct ItemRow: View {
                     }
                     if let id = item.appliedID, let a = store.applied[id] {
                         StageMenu(id: id, stage: a.currentStage)
+                        if let since = a.stageSince {
+                            Text("since \(dateText(since))").font(smallFont).foregroundStyle(.secondary).help(stageHistory(a))
+                        }
                         NotesButton(id: id, notes: a.notes ?? "")
                     }
                     if item.deadline == nil, let applyURL {
@@ -255,6 +257,11 @@ struct ItemRow: View {
     }
 
     private var applyURL: URL? { item.opening?.applyURL }
+
+    /// "Applied 1 Dec / Online test 9 Dec / Interview 4 Jan", one per line.
+    private func stageHistory(_ a: AppliedRole) -> String {
+        (["Applied \(dateText(a.appliedOn))"] + (a.stageChanges ?? []).map { "\($0.to) \(dateText($0.date))" }).joined(separator: "\n")
+    }
 
     /// Company name. For roles with somewhere to go, it's a menu: the application page, then OA and interview questions.
     @ViewBuilder private var title: some View {
@@ -365,7 +372,7 @@ struct ItemRow: View {
 
 // MARK: - Application stage and notes (Applied tab)
 
-/// Capsule showing an application's stage; click to move it along (Applied → Online test → Interview → Offer).
+/// Capsule showing an application's stage; click to change it (Applied → Online test → Interview → Offer, or Rejected / Withdrawn).
 struct StageMenu: View {
     let id: String
     let stage: AppliedRole.Stage

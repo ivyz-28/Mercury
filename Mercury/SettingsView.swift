@@ -115,7 +115,7 @@ struct SettingsView: View {
                     }
                     .glassButton()
                 } header: { Text("Backup") } footer: {
-                    Text("Saves your starred, hidden and applied roles, their stages and notes, and your submitted ticks to a file. "
+                    Text("Saves your starred, hidden and applied roles, their stages, dates and notes, and your submitted ticks to a file. "
                          + "Your calendar links are never in it. Restoring replaces what Mercury has now.")
                 }
             }

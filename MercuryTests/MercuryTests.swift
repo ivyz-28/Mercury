@@ -347,16 +347,32 @@ final class RoleStoreTests: XCTestCase {
         XCTAssertEqual(store.applied[role.id]?.notes, "new")
     }
 
+    func testMigrationKeepsEverythingAboutAnApplication() throws {
+        let defaults = try freshDefaults()
+        let role = Opening(firm: "F", role: "R", type: nil, closes: Opening.dayFormat.date(from: "2099-01-01"), posted: nil, url: "https://x")
+        defaults.set(Data("{\"\(role.legacyID)\":\(applied(role.legacyID, stage: "Applied", notes: "n"))}".utf8), forKey: "roles.applied")
+        let store = RoleStore(defaults: defaults)
+        store.setStage(role.legacyID, .rejected)
+        let before = try XCTUnwrap(store.applied[role.legacyID])
+        store.migrate([role])
+        var after = try XCTUnwrap(store.applied[role.id])
+        XCTAssertEqual(after.url, "https://x")
+        (after.id, after.url) = (before.id, before.url)
+        XCTAssertEqual(try JSONEncoder().encode([after]).count, try JSONEncoder().encode([before]).count)
+        XCTAssertEqual(after.stageChanges, before.stageChanges)
+        XCTAssertEqual(after.notes, "n")
+    }
+
     func testAnApplicationThisBuildCantReadIsKept() throws {
         let defaults = try freshDefaults()
         // A stage from a newer build, and an entry missing its firm.
-        let json = #"{"a":\#(applied("a", stage: "Rejected", notes: "n")),"b":{"id":"b"}}"#
+        let json = #"{"a":\#(applied("a", stage: "Assessment centre", notes: "n")),"b":{"id":"b"}}"#
         defaults.set(Data(json.utf8), forKey: "roles.applied")
         let store = RoleStore(defaults: defaults)
         XCTAssertEqual(store.applied.count, 1)
         store.toggleApplied(Opening(firm: "G", role: "R", type: nil, closes: nil, posted: nil, url: "https://g"))
         let reloaded = RoleStore(defaults: defaults)
-        XCTAssertEqual(reloaded.applied["a"]?.stage, "Rejected")            // unknown stage survives a save
+        XCTAssertEqual(reloaded.applied["a"]?.stage, "Assessment centre")            // unknown stage survives a save
         XCTAssertEqual(reloaded.applied["G|R|https://g"]?.url, "https://g")
         XCTAssertEqual(defaults.data(forKey: "roles.applied.unreadable"), Data(json.utf8))   // the unreadable entry is kept aside
     }
@@ -449,6 +465,44 @@ final class StarredRoleTests: XCTestCase {
 final class BackupTests: XCTestCase {
     private let link = "https://moodle.example.ac.uk/calendar/export_execute.php?userid=7&authtoken=SECRETTOKEN&preset_what=all"
 
+    private static let build47File = #"""
+        {
+          "app" : "Mercury",
+          "applied" : {
+            "C|R|https://c.example" : {
+              "appliedOn" : 819790453.325158,
+              "firm" : "C",
+              "id" : "C|R|https://c.example",
+              "kind" : "Other roles",
+              "notes" : "Call with Sam",
+              "role" : "R",
+              "stage" : "Interview",
+              "url" : "https://c.example"
+            }
+          },
+          "formatVersion" : 1,
+          "hidden" : [
+            "B|R|https://b.example"
+          ],
+          "savedOn" : 819790453.325536,
+          "starred" : [
+            "A|R|https://a.example/apply"
+          ],
+          "starredRoles" : {
+            "A|R|https://a.example/apply" : {
+              "closes" : "2099-01-10",
+              "firm" : "A",
+              "location" : "London, UK",
+              "role" : "R",
+              "type" : "Quant internship",
+              "url" : "https://a.example/apply"
+            }
+          },
+          "submitted" : [
+            "123@moodle.example.ac.uk"
+          ]
+        }
+        """#
 
     /// One of everything, saved next to a private calendar link.
     private func filledDefaults() throws -> UserDefaults {
@@ -493,6 +547,20 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(other.string(forKey: SharedStore.calendarKey), "https://other.example/calendar")   // links left alone
     }
 
+    /// A file exactly as build 47 wrote it (its own code made this one).
+    func testABackupFromBuild47StillRestores() throws {
+        let backup = try Backup(reading: Data(Self.build47File.utf8))
+        let store = RoleStore(defaults: try freshDefaults())
+        try store.restore(backup)
+        let c = try XCTUnwrap(store.applied["C|R|https://c.example"])
+        XCTAssertEqual(c.currentStage, .interview)
+        XCTAssertEqual(c.notes, "Call with Sam")
+        XCTAssertNil(c.stageSince)
+        XCTAssertEqual(store.starredRoles["A|R|https://a.example/apply"]?.location, "London, UK")
+        XCTAssertEqual(store.hidden, ["B|R|https://b.example"])
+        XCTAssertEqual(store.submitted, ["123@moodle.example.ac.uk"])
+    }
+
     /// Going back to build 44 and unstarring there leaves details without a star; the next backup must still restore.
     func testABackupMadeAfterBuild44UnstarredARoleStillRestores() throws {
         let defaults = try filledDefaults()
@@ -504,7 +572,7 @@ final class BackupTests: XCTestCase {
     func testTheFileNeverHoldsACalendarLink() throws {
         let text = String(decoding: try RoleStore(defaults: try filledDefaults()).backup.fileData(), as: UTF8.self)
         for secret in [link, "SECRETTOKEN", "authtoken", "userid", "export_execute"] { XCTAssertFalse(text.contains(secret), secret) }
-        XCTAssertTrue(text.contains("\"formatVersion\" : 1"))
+        XCTAssertTrue(text.contains("\"formatVersion\" : 2"))
     }
 
     /// Never hands over a file that Restore would refuse later, when the data may be gone.
@@ -525,7 +593,7 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(problem(String(good.dropLast(good.count / 2))), .notABackup)                      // cut off
         XCTAssertEqual(problem(#"[{"firm":"A","role":"R"}]"#), .notABackup)                              // the roles feed
         XCTAssertEqual(problem(good.replacingOccurrences(of: "\"Mercury\"", with: "\"Other\"")), .notABackup)
-        XCTAssertEqual(problem(good.replacingOccurrences(of: "\"formatVersion\" : 1", with: "\"formatVersion\" : 2")), .newer)
+        XCTAssertEqual(problem(good.replacingOccurrences(of: "\"formatVersion\" : 2", with: "\"formatVersion\" : 3")), .newer)
         XCTAssertEqual(problem(#"{"app":"Mercury","formatVersion":99,"new":true}"#), .newer)             // whatever else it holds
         XCTAssertEqual(problem(good.replacingOccurrences(of: "\"hidden\"", with: "\"hiden\"")), .damaged)
         XCTAssertEqual(problem(good.replacingOccurrences(of: "\"appliedOn\"", with: "\"applied\"")), .damaged)   // one bad application
@@ -616,5 +684,48 @@ final class ApplicationStageTests: XCTestCase {
         let reloaded = RoleStore(defaults: defaults)
         XCTAssertEqual(reloaded.applied["F|R|https://x"]?.currentStage, .interview)
         XCTAssertEqual(reloaded.applied["F|R|https://x"]?.notes, "Call with Sam on Friday")
+    }
+
+    private func application(_ stage: AppliedRole.Stage? = nil) -> AppliedRole {
+        AppliedRole(id: "F|R|", firm: "F", role: "R", kind: "Quant", appliedOn: Date(timeIntervalSince1970: 1_796_000_000), stage: stage?.rawValue)
+    }
+
+    func testEachStageChangeIsDated() {
+        let day1 = Date(timeIntervalSince1970: 1_797_000_000), day9 = day1.addingTimeInterval(8 * 86400)
+        var a = application()
+        XCTAssertNil(a.stageSince)
+        a.move(to: .applied, now: day1)      // the stage it's at already: nothing to note
+        XCTAssertNil(a.stageChanges)
+        a.move(to: .interview, now: day1)
+        a.move(to: .rejected, now: day9)
+        XCTAssertEqual(a.currentStage, .rejected)
+        XCTAssertEqual(a.stageSince, day9)
+        XCTAssertEqual(a.stageChanges?.map(\.to), ["Interview", "Rejected"])
+        a.move(to: .interview, now: day9.addingTimeInterval(60))   // wrong click, taken back: the real date returns
+        XCTAssertEqual(a.stageSince, day1)
+        a.move(to: .applied, now: day9)      // a real step back, days later
+        XCTAssertEqual(a.stageSince, day9)
+        XCTAssertEqual(a.stageChanges?.count, 2)
+    }
+
+    /// Set by build 47: no date is known, so none is shown, also after a wrong click there and back.
+    func testAStageFromBefore48HasNoDate() {
+        var a = application(.interview)
+        XCTAssertNil(a.stageSince)
+        a.move(to: .withdrawn)
+        XCTAssertNotNil(a.stageSince)
+        a.move(to: .interview)
+        XCTAssertNil(a.stageSince)
+        // Changed again by an older build, which leaves the history alone or drops it: never the wrong date.
+        a.move(to: .offer)
+        a.stage = "Interview"
+        XCTAssertNil(a.stageSince)
+    }
+
+    func testEveryStageHasASectionWithClosedOnesLast() {
+        let order = AppliedRole.Stage.listOrder
+        XCTAssertEqual(Set(order), Set(AppliedRole.Stage.allCases))
+        XCTAssertEqual(order.suffix(2).map(\.isClosed), [true, true])
+        XCTAssertEqual(order.filter(\.isClosed).count, 2)
     }
 }

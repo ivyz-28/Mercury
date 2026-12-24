@@ -47,7 +47,7 @@ enum SharedStore {
 
 /// A role you marked as applied. Saved as a snapshot so it stays listed after it leaves the feed.
 struct AppliedRole: Codable, Identifiable {
-    let id: String          // Opening.id
+    var id: String          // Opening.id
     let firm: String
     let role: String
     let kind: String        // ItemKind raw value
@@ -58,29 +58,62 @@ struct AppliedRole: Codable, Identifiable {
     var stage: String? = nil
     var notes: String? = nil
     var url: String? = nil  // the application page, so it still opens after the role leaves the feed
+    var stageChanges: [StageChange]? = nil   // oldest first; none for stages set before build 48, whose dates nobody knows
+
+    /// Stages as text for the same reason as `stage`.
+    struct StageChange: Codable, Equatable {
+        let from: String
+        let to: String
+        let date: Date
+    }
 
     /// Where an application has got to.
     enum Stage: String, Codable, CaseIterable, Identifiable {
         case applied = "Applied", onlineTest = "Online test", interview = "Interview", offer = "Offer"
+        case rejected = "Rejected", withdrawn = "Withdrawn"
         var id: String { rawValue }
+        /// Nothing more to do for it.
+        var isClosed: Bool { self == .rejected || self == .withdrawn }
+        /// The Applied tab's sections: furthest along first, closed applications last.
+        static let listOrder: [Stage] = [.offer, .interview, .onlineTest, .applied, .rejected, .withdrawn]
         var icon: String {
             switch self {
             case .applied: "paperplane.fill"
             case .onlineTest: "doc.text.magnifyingglass"
             case .interview: "person.2.fill"
             case .offer: "star.circle.fill"
+            case .rejected: "xmark.circle"
+            case .withdrawn: "arrow.uturn.backward.circle"
             }
         }
     }
 
     var currentStage: Stage { stage.flatMap(Stage.init(rawValue:)) ?? .applied }
+
+    /// When it reached the stage it's at now. nil if that was never recorded (or an older Mercury changed it since).
+    var stageSince: Date? { stageChanges?.last.flatMap { $0.to == stage ? $0.date : nil } }
+
+    /// Moves it to `new` and notes when. Going straight back on the same day undoes a wrong click, so the date it
+    /// really reached that stage isn't lost.
+    mutating func move(to new: Stage, now: Date = .now) {
+        let old = stage ?? Stage.applied.rawValue
+        guard new.rawValue != old else { return }
+        var changes = stageChanges ?? []
+        if let last = changes.last, last.to == old, last.from == new.rawValue, Calendar.current.isDate(last.date, inSameDayAs: now) {
+            changes.removeLast()
+        } else {
+            changes.append(StageChange(from: old, to: new.rawValue, date: now))
+        }
+        stage = new.rawValue
+        stageChanges = changes.isEmpty ? nil : changes
+    }
 }
 
 /// Everything you've marked in Mercury, as the file Settings → Back up saves. A fixed list of fields, never a copy of
 /// the settings: calendar links are private, and nothing here is made from one (a coursework ID is the event's own
 /// ID, e.g. "123@moodle.example.ac.uk").
 struct Backup: Codable {
-    static let currentVersion = 1   // raise it when an older Mercury couldn't read the file
+    static let currentVersion = 2   // raise it when an older Mercury couldn't read all of the file (2: build 48, stage dates)
 
     var app = "Mercury"
     var formatVersion = Backup.currentVersion
@@ -173,9 +206,10 @@ final class RoleStore {
             if starred.remove(o.legacyID) != nil { starred.insert(o.id); changed = true }
             if hidden.remove(o.legacyID) != nil { hidden.insert(o.id); changed = true }
             // Never over a record already saved under the new ID: that one is newer (a later stage, newer notes).
-            if applied[o.id] == nil, let a = applied.removeValue(forKey: o.legacyID) {
-                applied[o.id] = AppliedRole(id: o.id, firm: a.firm, role: a.role, kind: a.kind, location: a.location,
-                                            appliedOn: a.appliedOn, stage: a.stage, notes: a.notes, url: a.url ?? o.url)
+            if applied[o.id] == nil, var a = applied.removeValue(forKey: o.legacyID) {
+                a.id = o.id
+                a.url = a.url ?? o.url
+                applied[o.id] = a
                 changed = true
             }
         }
@@ -233,7 +267,7 @@ final class RoleStore {
     }
 
     func setStage(_ id: String, _ stage: AppliedRole.Stage) {
-        applied[id]?.stage = stage.rawValue
+        applied[id]?.move(to: stage)
         save(applied, "roles.applied")
     }
 
