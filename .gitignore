@@ -9,7 +9,7 @@ build/
 
 # Leftovers that aren't part of the app
 _old/
-MoodleDeadlines.xcodeproj/sed*
+Mercury.xcodeproj/sed*
 
 # Never commit secrets (none exist in this project today)
 .env

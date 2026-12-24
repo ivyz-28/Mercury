@@ -42,14 +42,14 @@ apps. It takes about 15 minutes, plus Xcode's download.
    downloaded, open it once and let it install its extras.
 2. **Download Mercury.** On this page, click the green **Code** button, then **Download ZIP**,
    and double-click the ZIP in your Downloads folder to unzip it.
-3. **Open it.** In the unzipped folder, double-click **`MoodleDeadlines.xcodeproj`**.
+3. **Open it.** In the unzipped folder, double-click **`Mercury.xcodeproj`**.
 4. **Sign in.** In Xcode's menu bar, choose **Xcode → Settings → Accounts**, click **+**, choose
    **Apple ID** and sign in. This is free.
 5. **Give your copy its own name.** Apple won't let two people's copies share a name, so you
    give yours one made from your own name. You do this twice: once for the app, once for its widgets.
-   1. In the column on the left of Xcode, click the blue **MoodleDeadlines** icon at the very top.
+   1. In the column on the left of Xcode, click the blue **Mercury** icon at the very top.
       A settings page opens in the middle.
-   2. On that page, find the list headed **TARGETS** and click **MoodleDeadlines** in it. Then
+   2. On that page, find the list headed **TARGETS** and click **Mercury** in it. Then
       click **Signing & Capabilities** along the top of the page.
    3. Click the **Team** menu and choose your name (it says *Personal Team* after it).
    4. Click in the **Bundle Identifier** box, delete what's there and type `com.` then your name,
@@ -59,7 +59,7 @@ apps. It takes about 15 minutes, plus Xcode's download.
 
    If a red message says the name *is not available*, someone already has it: add a number,
    such as `com.alexsmith2.mercury` (and `com.alexsmith2.mercury.widget`).
-6. **Run it.** At the top of Xcode, check it says **MoodleDeadlines** and **My Mac**, then click
+6. **Run it.** At the top of Xcode, check it says **Mercury** and **My Mac**, then click
    the **▶** button. Mercury opens.
 
    The first time, your Mac may show a box saying *codesign wants to access key…* This is Xcode

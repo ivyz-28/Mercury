@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct MoodleDeadlinesApp: App {
+struct MercuryApp: App {
     @AppStorage("appearance") private var appearance = "system"   // set in Settings
     /// Stars, hides, applications and submitted ticks: one copy shared by every window (⌘N), so windows never
     /// save over each other.

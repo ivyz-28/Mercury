@@ -1,4 +1,4 @@
-// MoodleDeadlinesWidget.swift
+// DeadlinesWidget.swift
 // Widget that lists upcoming deadlines from Moodle and/or Canvas calendar links.
 // Needs iOS 17+ / macOS 14+ (AppIntentConfiguration).
 
@@ -47,7 +47,7 @@ struct Provider: AppIntentTimelineProvider {
 
 // MARK: - Widget + bundle
 
-struct MoodleDeadlinesWidget: Widget {
+struct DeadlinesWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: "MoodleDeadlines", intent: MoodleConfigIntent.self, provider: Provider()) { entry in
             DeadlinesView(entry: entry)
@@ -62,7 +62,7 @@ struct MoodleDeadlinesWidget: Widget {
 @main
 struct MoodleWidgetBundle: WidgetBundle {
     var body: some Widget {
-        MoodleDeadlinesWidget()
+        DeadlinesWidget()
         InternshipsWidget()
     }
 }
@@ -78,7 +78,7 @@ extension Deadline {
 }
 
 #Preview(as: .systemMedium) {
-    MoodleDeadlinesWidget()
+    DeadlinesWidget()
 } timeline: {
     DeadlinesEntry(date: Date.now, events: Deadline.samples, message: nil)
 }
