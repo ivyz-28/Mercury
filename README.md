@@ -149,7 +149,7 @@ Both come in three sizes, with buttons to scroll, filter by type and show starre
 | *Not updated since …* | The internships list is 2 or more days old, so new roles may be missing. If the list is your own, check its **Actions** page on GitHub. |
 | *1 calendar item couldn't be read* | A date in your calendar is broken, so that deadline may be missing. Check Moodle or Canvas itself. |
 | A role type is empty, or a starred role is missing | Check that its type is ticked in Settings. Some types only fill up if your list has them. |
-| The widget says *No roles posted this week* | It only shows the last 7 days (starred roles always show). Older roles are still in the app. |
+| The widget says *No roles posted this week* | It only shows the last 7 days (the star button shows all your starred roles). Older roles are still in the app. |
 
 ## Advanced
 
