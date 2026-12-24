@@ -80,6 +80,8 @@ struct AppliedRole: Codable, Identifiable {
 @Observable
 final class RoleStore {
     private(set) var starred: Set<String>
+    /// Each starred role as the list last showed it, so it stays under Starred after it leaves the list.
+    private(set) var starredRoles: [String: Opening]
     private(set) var hidden: Set<String>
     private(set) var applied: [String: AppliedRole]
     private(set) var submitted: Set<String>   // Deadline.id values (Moodle or Canvas) you ticked as submitted
@@ -94,6 +96,7 @@ final class RoleStore {
             if let data = old?.data(forKey: key) { defaults.set(data, forKey: key) }
         }
         starred = Self.load(Set<String>.self, "roles.starred", defaults) ?? []
+        starredRoles = (Self.load([String: Lenient<Opening>].self, "roles.starredDetails", defaults) ?? [:]).compactMapValues(\.value)
         hidden = Self.load(Set<String>.self, "roles.hidden", defaults) ?? []
         // One by one, so an entry this build can't read doesn't take every other application with it.
         let entries = Self.load([String: Lenient<AppliedRole>].self, "roles.applied", defaults) ?? [:]
@@ -130,9 +133,33 @@ final class RoleStore {
         save(applied, "roles.applied")
     }
 
-    func toggleStar(_ id: String) {
-        if starred.remove(id) == nil { starred.insert(id) }
+    func toggleStar(_ o: Opening) {
+        if starred.remove(o.id) == nil {
+            starred.insert(o.id)
+            starredRoles[o.id] = o
+        } else {
+            starredRoles[o.id] = nil
+        }
+        save(starredRoles, "roles.starredDetails", redrawWidgets: false)
         save(starred, "roles.starred")
+    }
+
+    /// Keeps the saved details of starred roles up to date, and adds them for roles starred before build 45.
+    /// Needs the feed, so the app calls it after each load.
+    func saveStarredDetails(from openings: [Opening]) {
+        var details = starredRoles
+        var seen = Set<String>()   // a role in two cities has one star: keep the first
+        for o in openings where starred.contains(o.id) && seen.insert(o.id).inserted { details[o.id] = o }
+        guard details != starredRoles else { return }
+        starredRoles = details
+        save(details, "roles.starredDetails", redrawWidgets: false)   // still in the list, so the widget shows it already
+    }
+
+    /// Starred roles that are no longer in `openings`, by name.
+    func departedStars(from openings: [Opening]) -> [Opening] {
+        guard !starredRoles.isEmpty else { return [] }
+        let listed = Set(openings.map(\.id))
+        return starredRoles.values.filter { starred.contains($0.id) && !listed.contains($0.id) }.sorted { $0.id < $1.id }
     }
 
     func setHidden(_ id: String, _ isHidden: Bool) {

@@ -172,7 +172,7 @@ struct ContentView: View {
         deadlines.map {
             Item(id: "m-\($0.id)", kind: $0.site.kind, title: $0.displayTitle, detail: $0.course, date: $0.date,
                  dateOnly: $0.allDay, note: nil, deadline: $0)
-        } + shownOpenings.map(item)
+        } + shownOpenings.map { item($0) }
     }
 
     /// Roles of the types chosen in Settings (Applied still lists everything, so no application is lost).
@@ -181,10 +181,12 @@ struct ContentView: View {
         return openings.filter { interests.contains($0.kind) }
     }
 
-    private func item(_ o: Opening) -> Item {
-        Item(id: "o-\(o.rowID)", kind: o.kind, title: o.displayFirm,
-             detail: o.role.trimmingCharacters(in: .whitespaces).isEmpty ? nil : o.role, date: o.closes, dateOnly: true,
-             note: o.posted.map { "Posted " + dateText($0) } ?? (o.closes == nil ? "Rolling" : nil),
+    /// `gone`: a starred role that has left the list. No date, so it's never urgent or on the calendar.
+    private func item(_ o: Opening, gone: Bool = false) -> Item {
+        let closed = o.closes.flatMap { daysUntil($0, now: .now) < 0 ? "Closed " + dateText($0) : nil }
+        return Item(id: "o-\(o.rowID)", kind: o.kind, title: o.displayFirm,
+             detail: o.role.trimmingCharacters(in: .whitespaces).isEmpty ? nil : o.role, date: gone ? nil : o.closes, dateOnly: true,
+             note: gone ? closed ?? "Not in the list now" : o.posted.map { "Posted " + dateText($0) } ?? (o.closes == nil ? "Rolling" : nil),
              location: o.location, prepLinks: OALinks.links(firm: o.firm, kind: o.kind, companies: oaCompanies), opening: o)
     }
 
@@ -193,17 +195,24 @@ struct ContentView: View {
         allItems.filter { i in i.opening.map { !store.hidden.contains($0.id) && store.applied[$0.id] == nil } ?? true }
     }
 
+    /// Rows for the Starred and Hidden tabs: roles in the list, then starred ones that have left it.
+    private func roleItems(where keep: (Opening) -> Bool) -> [Item] {
+        let interests = Interests.decode(interestsRaw)
+        let departed = store.departedStars(from: openings).filter { interests.contains($0.kind) && keep($0) }
+        // Before the first load nothing is in the list yet, so nothing is called gone.
+        return shownOpenings.filter(keep).map { item($0) } + departed.map { item($0, gone: !openings.isEmpty) }
+    }
+
     private func items(for t: Tab) -> [Item] {
         switch t {
         case .open:
             return openItems
         case .starred:
             // Applied roles live under Applied only (as in the widget).
-            return shownOpenings.filter { store.starred.contains($0.id) && !store.hidden.contains($0.id) && store.applied[$0.id] == nil }
-                .map(item)
+            return roleItems { store.starred.contains($0.id) && !store.hidden.contains($0.id) && store.applied[$0.id] == nil }
         case .hidden:
             // Applied roles live under Applied only here too; un-applying a hidden one brings it back.
-            return shownOpenings.filter { store.hidden.contains($0.id) && store.applied[$0.id] == nil }.map(item)
+            return roleItems { store.hidden.contains($0.id) && store.applied[$0.id] == nil }
         case .applied:
             // From the saved snapshots, newest first, so roles stay listed after they leave the feed.
             return store.applied.values.sorted { $0.appliedOn > $1.appliedOn }.map { a in
@@ -301,6 +310,7 @@ struct ContentView: View {
         deadlines = d.events
         openings = o.openings
         store.migrate(o.openings)
+        store.saveStarredDetails(from: o.openings)
         await scheduleReminders()
         await prep
         guard mine == reloads else { return }

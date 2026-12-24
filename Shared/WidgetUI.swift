@@ -310,6 +310,7 @@ struct OpeningsEntry: TimelineEntry {
     let date: Date
     let openings: [Opening]
     let message: String?
+    var keyword: String? = nil   // the widget's own filter, for starred roles that have left the list
 }
 
 struct OpeningsView: View {
@@ -333,21 +334,25 @@ struct OpeningsView: View {
     }
     private var starredOnly: Bool { starredOnlyOverride ?? currentStarredOnly(stateKey) }
     private var stateKey: String { widgetStateKey("InternshipOpenings", family) }
-    /// Hidden and applied roles left out; newest first, hand-added roles at the top.
+    /// Hidden and applied roles left out; newest first, hand-added roles at the top. Starred only: roles that have
+    /// left the list come last.
     private var shown: [Opening] {
         let interests = interests   // read the shared setting once, not per role
-        return entry.openings.enumerated()
-            .filter { !roles.hidden.contains($0.element.id) && roles.applied[$0.element.id] == nil }
-            .filter { !starredOnly || roles.starred.contains($0.element.id) }
-            .filter { interests.contains($0.element.kind) }   // only the role types chosen in the app's Settings
-            .filter { filter == nil || $0.element.kind == filter }
-            .filter { starredOnly || $0.element.isRecent(now: entry.date) }   // only roles posted in the last week (starred: all)
+        func visible(_ o: Opening) -> Bool {
+            !roles.hidden.contains(o.id) && roles.applied[o.id] == nil
+                && (!starredOnly || roles.starred.contains(o.id))
+                && interests.contains(o.kind)   // only the role types chosen in the app's Settings
+                && (filter == nil || o.kind == filter)
+                && (starredOnly || o.isRecent(now: entry.date))   // only roles posted in the last week (starred: all)
+        }
+        let departed = starredOnly ? roles.departedStars(from: entry.openings).filter { $0.matches(keyword: entry.keyword) && visible($0) } : []
+        return entry.openings.filter(visible).enumerated()
             .sorted { a, b in
                 // Newest first; hand-added roles (no posting date, usually with a deadline) at the very top.
                 let (pa, pb) = (a.element.posted ?? .distantFuture, b.element.posted ?? .distantFuture)
                 return pa != pb ? pa > pb : a.offset < b.offset
             }
-            .map(\.element)
+            .map(\.element) + departed
     }
 
     var body: some View {
@@ -447,7 +452,7 @@ struct OpeningsView: View {
     }
 
     private func dateLabel(_ o: Opening) -> some View {
-        Text(o.closes.map { "Closes " + dateText($0, now: entry.date) }
+        Text(o.closes.map { (daysUntil($0, now: entry.date) < 0 ? "Closed " : "Closes ") + dateText($0, now: entry.date) }
              ?? o.posted.map { "Posted " + dateText($0, now: entry.date) }
              ?? "Rolling")
             .foregroundStyle(o.closes.map { dateColor($0, now: entry.date, dateOnly: true) } ?? .secondary)

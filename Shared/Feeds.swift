@@ -307,7 +307,7 @@ func parseDeadlines(_ data: Data, deadlinesOnly: Bool, now: Date, site: CourseSi
 
 // MARK: - Model
 
-struct Opening: Decodable, Identifiable {
+struct Opening: Codable, Identifiable, Equatable {
     let firm: String
     let role: String
     let type: String?     // e.g. "Spring week", "Internship"
@@ -360,6 +360,18 @@ extension Opening {
                   url: try? c.decodeIfPresent(String.self, forKey: .url))
     }
 
+    /// Written the way the feed writes it, so the reader above loads it back (starred roles are saved like this).
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(firm, forKey: .firm)
+        try c.encode(role, forKey: .role)
+        try c.encodeIfPresent(type, forKey: .type)
+        try c.encodeIfPresent(closes.map(Opening.dayFormat.string), forKey: .closes)
+        try c.encodeIfPresent(posted.map(Opening.dayFormat.string), forKey: .posted)
+        try c.encodeIfPresent(location, forKey: .location)
+        try c.encodeIfPresent(url, forKey: .url)
+    }
+
     static let dayFormat: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -400,12 +412,11 @@ func parseOpenings(_ data: Data, keyword: String?, now: Date) -> (openings: [Ope
 /// Keeps roles still open (closing today or later, or rolling), matching the keyword; soonest deadline first.
 func filterOpenings(_ all: [Opening], keyword: String?, now: Date) -> [Opening] {
     let today = Calendar.current.startOfDay(for: now)
-    let k = keyword?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
     var seen = Set<String>()
     return all
         .filter { seen.insert($0.rowID).inserted }   // the same role listed twice shows once (but once per city)
         .filter { ($0.closes ?? .distantFuture) >= today }
-        .filter { k.isEmpty || matchesSearch(k, in: "\($0.firm) \($0.role) \($0.type ?? "")") }
+        .filter { $0.matches(keyword: keyword) }
         .sorted { a, b in
             let ca = a.closes ?? .distantFuture, cb = b.closes ?? .distantFuture
             return ca != cb ? ca < cb : (a.posted ?? .distantPast) > (b.posted ?? .distantPast)
@@ -575,6 +586,12 @@ extension Opening {
         if any(["research", "researcher", "urop", "lab"]) { return .research }
         if any(["vacation"]) { return .law }   // last: an "Engineering vacation scheme" is Engineering
         return .other
+    }
+
+    /// The widget's own keyword setting; empty matches everything.
+    func matches(keyword: String?) -> Bool {
+        let k = keyword?.trimmingCharacters(in: .whitespaces) ?? ""
+        return k.isEmpty || matchesSearch(k, in: "\(firm) \(role) \(type ?? "")")
     }
 
     /// Posted in the last 7 days (today and the 6 before). Roles with no posting date count only if they have a

@@ -310,7 +310,7 @@ struct ItemRow: View {
                         .font(smallFont)
                 } else {
                     let starred = store.starred.contains(o.id)
-                    Button { withAnimation(motion(.bouncy)) { store.toggleStar(o.id) } } label: {
+                    Button { withAnimation(motion(.bouncy)) { store.toggleStar(o) } } label: {
                         Label(starred ? "Unstar" : "Star", systemImage: starred ? "star.fill" : "star")
                             .foregroundStyle(starred ? Color.yellow : .secondary)
                     }
@@ -352,7 +352,7 @@ struct ItemRow: View {
         } else if item.appliedID != nil {   // before `opening`: Applied rows have one too
             Button("Remove application…") { unapplying = item }
         } else if let o = item.opening {
-            Button(store.starred.contains(o.id) ? "Unstar" : "Star") { store.toggleStar(o.id) }
+            Button(store.starred.contains(o.id) ? "Unstar" : "Star") { store.toggleStar(o) }
             if store.applied[o.id] != nil {
                 Button("Remove application…") { unapplying = item }
             } else {

@@ -327,6 +327,57 @@ final class RoleStoreTests: XCTestCase {
     }
 }
 
+final class StarredRoleTests: XCTestCase {
+    private func store(_ defaults: UserDefaults) -> RoleStore { RoleStore(defaults: defaults) }
+    private func suite() throws -> UserDefaults { try XCTUnwrap(UserDefaults(suiteName: "mercury.tests.\(UUID())")) }
+    private func role(_ firm: String, closes: String? = nil, posted: String? = nil, location: String? = nil) -> Opening {
+        Opening(firm: firm, role: "R", type: "Quant internship", closes: closes.flatMap(Opening.dayFormat.date),
+                posted: posted.flatMap(Opening.dayFormat.date), location: location, url: "https://x/\(firm)")
+    }
+
+    func testAStarredRoleKeepsItsDetailsAfterItLeavesTheList() throws {
+        let defaults = try suite()
+        let a = role("A", closes: "2099-01-10", posted: "2026-12-01", location: "London, UK"), b = role("B")
+        store(defaults).toggleStar(a)
+        let reloaded = store(defaults)
+        XCTAssertTrue(reloaded.departedStars(from: [b, a]).isEmpty)      // still listed: not shown twice
+        XCTAssertEqual(reloaded.departedStars(from: [b]), [a])           // link, dates, type and city all kept
+        XCTAssertEqual(reloaded.departedStars(from: [b]).first?.applyURL?.absoluteString, "https://x/A")
+        XCTAssertEqual(reloaded.departedStars(from: [b]).first?.kind, .quant)
+        reloaded.toggleStar(a)
+        XCTAssertTrue(store(defaults).departedStars(from: []).isEmpty)   // unstarred: gone for good
+        XCTAssertTrue(store(defaults).starredRoles.isEmpty)
+    }
+
+    /// Build 44 saved only the star: the next load fills in the details, and a role already gone is left alone.
+    func testStarsFromBuild44GetDetailsAtTheNextLoad() throws {
+        let defaults = try suite()
+        let a = role("A")
+        defaults.set(try JSONEncoder().encode(Set([a.id, "gone|R|https://gone"])), forKey: "roles.starred")
+        let s = store(defaults)
+        XCTAssertTrue(s.departedStars(from: []).isEmpty)
+        s.saveStarredDetails(from: [a, role("B")])
+        XCTAssertEqual(store(defaults).departedStars(from: []), [a])
+        XCTAssertEqual(store(defaults).starred, [a.id, "gone|R|https://gone"])
+        // A changed closing date is picked up.
+        s.saveStarredDetails(from: [role("A", closes: "2099-02-02")])
+        XCTAssertEqual(store(defaults).starredRoles[a.id]?.closes, Opening.dayFormat.date(from: "2099-02-02"))
+    }
+
+    func testAnEmptyListKeepsTheDetails() throws {
+        let defaults = try suite()
+        let s = store(defaults)
+        s.toggleStar(role("A"))
+        s.saveStarredDetails(from: [])
+        XCTAssertEqual(s.departedStars(from: []).count, 1)
+    }
+
+    func testKeyword() {
+        XCTAssertTrue(role("A").matches(keyword: nil) && role("A").matches(keyword: " ") && role("A").matches(keyword: "Quant"))
+        XCTAssertFalse(role("A").matches(keyword: "law"))
+    }
+}
+
 final class ReminderTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 4_000_000_000)
     private func due(_ id: String, hours: Double, title: String = "Lab report is due") -> Deadline {
