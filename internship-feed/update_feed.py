@@ -231,7 +231,7 @@ def manual_problems(m):
         elif key == "url" and not re.match(r"https?://\S", v.strip(), re.I):
             problems.append(f'"url" is "{v}", which doesn\'t start with https://')
     for key in ("locations", "terms", "degrees"):
-        if m.get(key) is not None and not (isinstance(m[key], list) and all(isinstance(v, str) for v in m[key])):
+        if m.get(key) and not (isinstance(m[key], list) and all(isinstance(v, str) for v in m[key])):
             problems.append(f'"{key}" must be a list like ["..."], not {m[key]!r}')
     if not isinstance(m.get("sponsorship") or "", str):
         problems.append(f'"sponsorship" must be in quotes, not {m["sponsorship"]!r}')
@@ -391,7 +391,7 @@ def self_test():
     assert "entry 1" in (e := manual_error('[{"firm": "A"}, {"role": "B"}]')) and "entry 2" in e   # every mistake at once
     assert "line 2" in manual_error('[{"firm": "A", "role": "R"}\n {"firm": "B", "role": "R"}]')    # missing comma
     assert "list" in manual_error('{"firm": "A", "role": "R"}')
-    assert read_manual("[]") == [] and read_manual('[{"firm": "A", "role": "R", "url": null}]')
+    assert read_manual("[]") == [] and read_manual('[{"firm": "A", "role": "R", "url": null, "degrees": "", "sponsorship": ""}]')
     # The run time goes on the first role only; the list keeps its shape.
     stamped = stamp(out, dt.datetime(2026, 12, 19, 6, 17, tzinfo=dt.timezone.utc))
     assert stamped[0] == {**out[0], "feed_updated": "2026-12-19T06:17:00Z"} and stamped[1:] == out[1:]

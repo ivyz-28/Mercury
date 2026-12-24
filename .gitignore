@@ -4,6 +4,9 @@ xcuserdata/
 DerivedData/
 build/
 
+# Python's generated files
+__pycache__/
+
 # macOS
 .DS_Store
 

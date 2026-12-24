@@ -769,6 +769,8 @@ final class RoleFilterTests: XCTestCase {
     func testPlaces() {
         XCTAssertEqual(role(location: "London, UK / Bristol, UK +2").values(.location), ["London", "Bristol"])
         XCTAssertEqual(role(location: "London").values(.location), role(location: "London, United Kingdom").values(.location))
+        // A town and its city, as the list writes some places.
+        XCTAssertTrue(filters([(.location, "Bristol")], hideUnknown: true).allows(role(location: "Filton, Bristol, UK")))
         // "+1" may be the place you want, unless the whole list is there.
         XCTAssertTrue(filters([(.location, "Leeds")]).allows(role(location: "London, UK / Bristol, UK +1")))
         XCTAssertFalse(filters([(.location, "Leeds")], hideUnknown: true).allows(role(location: "London, UK / Bristol, UK +1")))
@@ -836,7 +838,11 @@ final class NewRoleTests: XCTestCase {
         _ = NewRoles.take(roles("A"), feed: feed, defaults: d)
         var leeds = roles("B")[0]
         leeds.location = "Leeds, UK"
-        XCTAssertEqual(NewRoles.take(roles("B") + [leeds], feed: feed, defaults: d).count, 1)
+        let new = NewRoles.take(roles("B") + [leeds], feed: feed, defaults: d), store = RoleStore(defaults: try freshDefaults())
+        XCTAssertEqual(NewRoles.wanted(new, store: store, interests: [.quant], filters: .init()).count, 1)
+        var filter = RoleFilters()
+        filter.toggle("Leeds", in: .location)
+        XCTAssertEqual(NewRoles.wanted(new, store: store, interests: [.quant], filters: filter).map(\.location), ["Leeds, UK"])
     }
 
     /// Hidden, applied-for and filtered-out roles are left out, and don't come up later when the choices change.

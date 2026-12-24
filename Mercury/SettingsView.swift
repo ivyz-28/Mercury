@@ -12,24 +12,12 @@ struct FilterMenu: View {
     @Binding var filter: ItemKind?
     var kinds = ItemKind.allCases
     var names: [ItemKind: String] = [:]   // same labels as the colour key
-    @Binding var roleFilters: RoleFilters
+    let filtersOn: Bool   // any of RoleFilters
     let options: [RoleFilters.Facet: [String]]
 
     var body: some View {
         Menu {
-            ForEach(RoleFilters.Facet.allCases) { f in
-                let ticked = roleFilters.values(f)
-                // Ticked values the list no longer has stay here, so they can be unticked.
-                let values = ticked.filter { !(options[f] ?? []).contains($0) } + (options[f] ?? [])
-                Menu(ticked.isEmpty ? f.rawValue : "\(f.rawValue): \(ticked.joined(separator: ", "))") {
-                    if values.isEmpty { Text("No role in the list says") }
-                    ForEach(values, id: \.self) { v in
-                        Toggle(v, isOn: Binding(get: { ticked.contains(v) }, set: { _ in roleFilters.toggle(v, in: f) }))
-                    }
-                }
-            }
-            Toggle("Keep roles that don't say", isOn: Binding(get: { !roleFilters.hideUnknown }, set: { roleFilters.hideUnknown = !$0 }))
-            Button("Clear filters") { roleFilters = .init() }.disabled(!roleFilters.isActive)
+            RoleFilterItems(options: options)
             Divider()
             // A Picker inside a Menu shows a checkmark next to the active choice.
             Picker("Show", selection: $filter) {
@@ -38,11 +26,41 @@ struct FilterMenu: View {
             }
             .pickerStyle(.inline)
         } label: {
-            Label((filter.map { names[$0] ?? $0.rawValue } ?? (roleFilters.isActive ? "Filters on" : "Everything")),
-                  systemImage: filter == nil && !roleFilters.isActive ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-                .foregroundStyle(filter.map(\.color) ?? (roleFilters.isActive ? Color.accentColor : .secondary))
+            Label((filter.map { names[$0] ?? $0.rawValue } ?? (filtersOn ? "Filters on" : "Everything")),
+                  systemImage: filter == nil && !filtersOn ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                .foregroundStyle(filter.map(\.color) ?? (filtersOn ? Color.accentColor : .secondary))
         }
         .help("Show one type, or filter roles by location, season, degree and visa sponsorship")
+    }
+}
+
+/// The filter menu's lists of places, seasons and so on. Its own view, reading the filters itself, so starring or typing
+/// doesn't make its 70 or so entries again.
+private struct RoleFilterItems: View {
+    let options: [RoleFilters.Facet: [String]]
+    @AppStorage(RoleFilters.key, store: SharedStore.defaults) private var raw = ""
+
+    var body: some View {
+        let roleFilters = RoleFilters(raw)
+        ForEach(RoleFilters.Facet.allCases) { f in
+            let ticked = roleFilters.values(f)
+            // Ticked values the list no longer has stay here, so they can be unticked.
+            let values = ticked.filter { !(options[f] ?? []).contains($0) } + (options[f] ?? [])
+            Menu(ticked.isEmpty ? f.rawValue : "\(f.rawValue): \(ticked.joined(separator: ", "))") {
+                if values.isEmpty { Text("No role in the list says") }
+                ForEach(values, id: \.self) { v in
+                    Toggle(v, isOn: Binding(get: { ticked.contains(v) }, set: { _ in change { $0.toggle(v, in: f) } }))
+                }
+            }
+        }
+        Toggle("Keep roles that don't say", isOn: Binding(get: { !roleFilters.hideUnknown }, set: { keep in change { $0.hideUnknown = !keep } }))
+        Button("Clear filters") { raw = "" }.disabled(!roleFilters.isActive)
+    }
+
+    private func change(_ edit: (inout RoleFilters) -> Void) {
+        var f = RoleFilters(raw)
+        edit(&f)
+        raw = f.raw
     }
 }
 

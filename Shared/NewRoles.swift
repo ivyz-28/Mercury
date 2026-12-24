@@ -15,7 +15,7 @@ enum NewRoles {
         guard !openings.isEmpty else { return [] }
         let seen = Set(defaults.stringArray(forKey: seenKey) ?? [])
         var now = seen
-        let new = openings.filter { now.insert(FeedCache.digest($0.id)).inserted }   // one per role, also if it's in two cities
+        let new = openings.filter { let id = FeedCache.digest($0.id); now.insert(id); return !seen.contains(id) }
         if !new.isEmpty { defaults.set(Array(now), forKey: seenKey) }
         let link = FeedCache.digest(feed.trimmingCharacters(in: .whitespacesAndNewlines))
         guard defaults.string(forKey: feedKey) == link else { defaults.set(link, forKey: feedKey); return [] }
@@ -23,8 +23,11 @@ enum NewRoles {
     }
 
     /// The ones to tell you about: not hidden, not applied for, of a type chosen in Settings, and let through by your filters.
+    /// One per role, picked last: a role in two cities may pass the location filter only in the second.
     static func wanted(_ new: [Opening], store: RoleStore, interests: Set<ItemKind>, filters: RoleFilters) -> [Opening] {
-        new.filter { !store.hidden.contains($0.id) && store.applied[$0.id] == nil && interests.contains($0.kind) && filters.allows($0) }
+        var once = Set<String>()
+        return new.filter { !store.hidden.contains($0.id) && store.applied[$0.id] == nil && interests.contains($0.kind) && filters.allows($0)
+            && once.insert($0.id).inserted }
     }
 
     /// One notification however many roles there are. `earlier`: firms (one per role) of the last one, if it's still unread.

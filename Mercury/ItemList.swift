@@ -75,8 +75,9 @@ struct ItemList<Top: View>: View {
 
             if tab != .applied, roleFilters.isActive {
                 HStack {
-                    Label("Showing \(roleFilters.hideUnknown ? "only " : "")\(roleFilters.summary)\(roleFilters.hideUnknown ? "" : ", and roles that don't say"). "
-                          + (filteredOut == 1 ? "1 role is hidden." : "\(filteredOut) roles are hidden."),
+                    Label("Showing \(roleFilters.summary)\(roleFilters.hideUnknown ? "" : ", and roles that don't say"). "
+                          + (filteredOut == 1 ? "1 role is hidden" : "\(filteredOut) roles are hidden")
+                          + (roleFilters.hideUnknown ? ", counting any that don't say." : "."),
                           systemImage: "line.3.horizontal.decrease.circle.fill")
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -124,6 +125,10 @@ struct ItemList<Top: View>: View {
             }
         }
         .onKeyPress(.return) { selection.id.map(open) == true ? .handled : .ignored }
+        // SwiftUI keeps the selection when its row leaves the list, and Return would open a page you can't see.
+        .onChange(of: [tab.rawValue, search, filter?.rawValue, roleFilters.summary, "\(roleFilters.hideUnknown)", "\(selectedDay as Any)", collapsed]) {
+            if selection.id != nil { selection = Selection() }
+        }
         // Taking an application back deletes its stage, dates and notes, so it's never one click. Here, not on the row:
         // a dialog attached to a List row never shows on macOS.
         .confirmationDialog("Remove this application?", isPresented: Binding(get: { unapplying != nil }, set: { if !$0 { unapplying = nil } }),

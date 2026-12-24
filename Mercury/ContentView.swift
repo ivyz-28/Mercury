@@ -46,7 +46,7 @@ struct ContentView: View {
             .searchable(text: $search, isPresented: $searching, prompt: "Search roles and coursework")
             .toolbar {
                 ToolbarItem { FilterMenu(filter: $filter, kinds: legendKinds, names: legendNames,
-                                         roleFilters: roleFilters, options: loader.filterOptions).labelStyle(.titleAndIcon) }
+                                         filtersOn: roleFilters.wrappedValue.isActive, options: loader.filterOptions).labelStyle(.titleAndIcon) }
                 ToolbarItem { RefreshButton(loader: loader) }
                 ToolbarItem {
                     Group {

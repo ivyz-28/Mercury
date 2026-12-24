@@ -67,11 +67,10 @@ extension Opening {
     func values(_ f: RoleFilters.Facet) -> [String] {
         switch f {
         case .location:
-            // The city: "London, UK" and "London" are the same place. Only "UK" says nothing about where.
-            return (locations ?? (location ?? "").components(separatedBy: " / ")).compactMap { place in
-                let city = place.components(separatedBy: " +")[0].split(separator: ",").first?.trimmingCharacters(in: .whitespaces) ?? ""
-                return ["", "UK", "United Kingdom"].contains(city) ? nil : city
-            }
+            // Every part: "Filton, Bristol, UK" is found under Bristol too. Only "UK" says nothing about where.
+            return (locations ?? (location ?? "").components(separatedBy: " / ")).flatMap { place in
+                place.components(separatedBy: " +")[0].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            }.filter { !["", "UK", "United Kingdom"].contains($0) }
         case .season: return (terms ?? []).filter { $0 != "N/A" }
         case .degree: return (degrees ?? []).filter { $0 != "Incomplete" }
         case .visa: return [sponsorship].compactMap { $0 }.filter { $0 != "Other" && !$0.isEmpty }
