@@ -57,7 +57,8 @@ struct Deadline: Identifiable {
 // MARK: - .ics parser
 
 enum ICS {
-    static func parse(_ text: String) -> [Deadline] {
+    /// `onUnreadable` is called once for each event left out because it has no usable date or is cut off.
+    static func parse(_ text: String, onUnreadable: () -> Void = {}) -> [Deadline] {
         // RFC 5545 line folding: a line starting with a space or tab continues the previous line.
         var lines: [String] = []
         for sub in text.split(whereSeparator: \.isNewline) {
@@ -98,6 +99,8 @@ enum ICS {
                     out.append(Deadline(id: id, title: summary, course: course,
                                         date: allDay ? endOfDay(start) : midnight ? start.addingTimeInterval(-1) : start,
                                         allDay: allDay, uid: uid, link: link, start: start))
+                } else if inEvent, !cancelled {
+                    onUnreadable()
                 }
                 inEvent = false
                 continue
@@ -125,6 +128,7 @@ enum ICS {
             default:           break
             }
         }
+        if inEvent { onUnreadable() }   // the download stopped inside an event
         // shortcut: a repeating event shows only the date the export lists (no RRULE expansion, EXDATE ignored);
         // Moodle and Canvas list every date as its own event, so expand RRULE only if another calendar needs it.
         // A UID listed at several times without being marked repeating (a broken export) still shows each one.
@@ -206,17 +210,18 @@ func loadDeadlines(urlString: String?, deadlinesOnly: Bool, maxAge: TimeInterval
     var seenLinks = Set<String>()
     let links = calendarLinks(urlString).filter { seenLinks.insert($0).inserted }   // the same link pasted twice loads once
     guard !links.isEmpty else { return ([], noCalendarMessage) }
-    let results = await withTaskGroup(of: (host: String, events: [Deadline], message: String?).self) { group in
+    let results = await withTaskGroup(of: (host: String, events: [Deadline], unreadable: Int, message: String?).self) { group in
         for link in links {
             group.addTask {
                 let r = await loadCalendar(link, deadlinesOnly: deadlinesOnly, maxAge: maxAge)
-                return (feedURL(link)?.host ?? "", r.events, r.message)
+                return (feedURL(link)?.host ?? "", r.events, r.unreadable, r.message)
             }
         }
         return await group.reduce(into: []) { $0.append($1) }
     }
     var seenMessages = Set<String>(), seenEvents = Set<String>()
     let messages = results.compactMap(\.message).filter { seenMessages.insert($0).inserted }
+        + [unreadableMessage(results.map(\.unreadable).reduce(0, +))].compactMap { $0 }
     // Overlapping exports (two Moodle ranges, say) repeat the same events: keep one of each. Per site, since two
     // Canvas schools can both have an "event-assignment-12".
     // shortcut: submitted ticks are still keyed without the site; add it (with a move of old ticks) if two schools ever clash.
@@ -225,13 +230,21 @@ func loadDeadlines(urlString: String?, deadlinesOnly: Bool, maxAge: TimeInterval
     return (events, messages.isEmpty ? nil : messages.joined(separator: " "))
 }
 
-private func loadCalendar(_ link: String, deadlinesOnly: Bool, maxAge: TimeInterval) async -> (events: [Deadline], message: String?) {
-    guard let url = feedURL(link) else { return ([], "One calendar link isn't a web address (it should start with https://).") }
+/// Said once for all calendars together, so a deadline that's missing because its date is broken doesn't go unnoticed.
+func unreadableMessage(_ count: Int) -> String? {
+    count == 0 ? nil : count == 1 ? "1 calendar item couldn't be read." : "\(count) calendar items couldn't be read."
+}
+
+private func loadCalendar(_ link: String, deadlinesOnly: Bool, maxAge: TimeInterval) async -> (events: [Deadline], unreadable: Int, message: String?) {
+    guard let url = feedURL(link) else { return ([], 0, "One calendar link isn't a web address (it should start with https://).") }
     let site = CourseSite(url: url)
-    return await FeedCache.load(url, maxAge: maxAge, offline: "Couldn't reach \(site.rawValue).",
-                                broken: "\(site.rawValue) didn't return a calendar. Copy the link again and paste it.") {
-        parseDeadlines($0, deadlinesOnly: deadlinesOnly, now: Date.now, site: site)
+    // The count travels with the events: FeedCache takes a message to mean the whole download is unusable.
+    let r = await FeedCache.load(url, maxAge: maxAge, offline: "Couldn't reach \(site.rawValue).",
+                                 broken: "\(site.rawValue) didn't return a calendar. Copy the link again and paste it.") { data in
+        let p = parseDeadlines(data, deadlinesOnly: deadlinesOnly, now: Date.now, site: site)
+        return ((p.events, p.unreadable), p.message)
     }
+    return (r.0.0, r.0.1, r.1)
 }
 
 /// The last good download of each link, kept in the shared store, so going offline (or a site having a bad day)
@@ -278,14 +291,15 @@ enum FeedCache {
 }
 
 /// Everything after the download: also used by the debug test gallery.
-func parseDeadlines(_ data: Data, deadlinesOnly: Bool, now: Date, site: CourseSite = .moodle) -> (events: [Deadline], message: String?) {
+func parseDeadlines(_ data: Data, deadlinesOnly: Bool, now: Date, site: CourseSite = .moodle)
+    -> (events: [Deadline], message: String?, unreadable: Int) {
     // Lenient: a stray non-UTF-8 byte becomes "�" instead of emptying the whole calendar.
     let text = String(decoding: data, as: UTF8.self)
     guard text.contains("BEGIN:VCALENDAR") else {
-        return ([], "\(site.rawValue) didn't return a calendar. Copy the link again and paste it.")
+        return ([], "\(site.rawValue) didn't return a calendar. Copy the link again and paste it.", 0)
     }
-    var seen = Set<String>()
-    var events = ICS.parse(text).filter { $0.date > now && seen.insert($0.id).inserted }   // drop exact duplicates
+    var seen = Set<String>(), unreadable = 0
+    var events = ICS.parse(text, onUnreadable: { unreadable += 1 }).filter { $0.date > now && seen.insert($0.id).inserted }   // drop exact duplicates
         .map { d -> Deadline in
             var d = d
             d.site = site
@@ -302,7 +316,7 @@ func parseDeadlines(_ data: Data, deadlinesOnly: Bool, now: Date, site: CourseSi
             return d
         }
     if deadlinesOnly { events = events.filter(\.isDeadline) }
-    return (events.sorted { $0.date < $1.date }, nil)
+    return (events.sorted { $0.date < $1.date }, nil, unreadable)
 }
 
 // MARK: - Model
@@ -392,10 +406,26 @@ func loadOpenings(urlString: String?, keyword: String?, maxAge: TimeInterval = 0
     guard let url = feedURL(urlString) else {
         return ([], noFeedMessage)
     }
-    return await FeedCache.load(url, maxAge: maxAge, offline: "Couldn't reach the internships list.",
-                                broken: "The internships list link didn't work. Copy the link again and paste it in Settings.") {
-        parseOpenings($0, keyword: keyword, now: Date.now)
+    let r = await FeedCache.load(url, maxAge: maxAge, offline: "Couldn't reach the internships list.",
+                                 broken: "The internships list link didn't work. Copy the link again and paste it in Settings.") { data in
+        let p = parseOpenings(data, keyword: keyword, now: Date.now)
+        return ((p.openings, staleMessage(updated: feedUpdated(data), now: Date.now)), p.message)
     }
+    return (r.0.0, r.1 ?? r.0.1)   // a failed download already says how old the saved copy is
+}
+
+/// When the feed script last ran, which it writes on the first role as "feed_updated". nil for a list made by hand
+/// or by an older script. Not worked out from the newest role: a quiet week isn't a broken list.
+func feedUpdated(_ data: Data) -> Date? {
+    struct Stamp: Decodable { let feed_updated: String? }
+    let first = (try? JSONDecoder().decode([Lenient<Stamp>].self, from: data))?.first?.value
+    return first?.feed_updated.flatMap { try? Date($0, strategy: .iso8601) }
+}
+
+/// A warning once the list is 2 days old (the script runs every 6 hours). None when its age isn't known.
+func staleMessage(updated: Date?, now: Date) -> String? {
+    guard let updated, now.timeIntervalSince(updated) >= 2 * 86400 else { return nil }
+    return "Not updated since \(dateText(updated, now: now)). New roles may be missing."
 }
 
 /// Everything after the download: also used by the debug test gallery.

@@ -189,29 +189,53 @@ def safe_opening(listing, today):
     return None
 
 
-def valid_manual(m, today):
-    """A manual.json entry needs a firm and a role (text); dates must be "yyyy-mm-dd" text or empty, the only form
-    the app reads. Bad entries are logged and skipped."""
-    def text(v):
-        return isinstance(v, str) and v.strip()
-    if not isinstance(m, dict) or not text(m.get("firm")) or not text(m.get("role")):
-        print(f"manual.json: skipped an entry without a firm or role (as text): {m!r}", file=sys.stderr)
-        return None
-    m = dict(m)
-    for key in ("closes", "posted"):
-        if m.get(key) in (None, ""):
-            m[key] = None     # "" means no date; the app reads null as rolling
+def manual_problems(m):
+    """What's wrong with one manual.json entry: it needs a firm and a role, dates written "yyyy-mm-dd" (the only form
+    the app reads) and a web link. Everything but firm and role may be left out, null or ""."""
+    if not isinstance(m, dict):
+        return ["isn't a role in {...}"]
+    problems = [f'needs a "{k}" in quotes' for k in ("firm", "role") if not (isinstance(m.get(k), str) and m[k].strip())]
+    for key in ("closes", "posted", "type", "location", "url"):
+        v = m.get(key)
+        if v in (None, ""):
             continue
-        try:
-            if not (isinstance(m[key], str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", m[key])):
-                raise ValueError
-            dt.date.fromisoformat(m[key])   # also rejects 2027-02-29
-        except ValueError:
-            print(f"manual.json: skipped {m['firm']!r}: {key} {m[key]!r} isn't \"yyyy-mm-dd\"", file=sys.stderr)
-            return None
-    if m["closes"] and m["closes"] < today.isoformat():
-        return None           # deadline passed
-    return m
+        if not isinstance(v, str):
+            problems.append(f'"{key}" must be in quotes, not {v!r}')
+        elif key in ("closes", "posted"):
+            try:
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+                    raise ValueError
+                dt.date.fromisoformat(v)   # also rejects 2027-02-29
+            except ValueError:
+                problems.append(f'"{key}" is "{v}", which isn\'t a real date written like "2027-01-15"')
+        elif key == "url" and not re.match(r"https?://\S", v.strip(), re.I):
+            problems.append(f'"url" is "{v}", which doesn\'t start with https://')
+    return problems
+
+
+def read_manual(text):
+    """The roles in manual.json. Any mistake raises ValueError naming every bad entry, so the run stops and the
+    published list stays as it was, instead of quietly losing a role."""
+    try:
+        manual = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"manual.json isn't valid JSON: {e.msg} at line {e.lineno}, column {e.colno}. "
+                         "Look for a missing or extra comma or quote there or just before.")
+    if not isinstance(manual, list):
+        raise ValueError("manual.json must be a list of roles: [ {...}, {...} ]")
+    bad = []
+    for i, m in enumerate(manual, 1):
+        name = " - ".join(str(m[k]) for k in ("firm", "role") if m.get(k)) if isinstance(m, dict) else repr(m)[:60]
+        bad += [f"  entry {i} ({name or 'no name'}): {p}" for p in manual_problems(m)]
+    if bad:
+        raise ValueError("manual.json has mistakes:\n" + "\n".join(bad))
+    return manual
+
+
+def open_manual(m, today):
+    """A checked entry with "" dates as null (rolling, in the app), or None once its deadline has passed."""
+    m = {**m, "closes": m.get("closes") or None, "posted": m.get("posted") or None}
+    return None if m["closes"] and m["closes"] < today.isoformat() else m
 
 
 def same_role(o):
@@ -223,12 +247,18 @@ def build(listings, manual, today, extra=()):
     seen = set()
     def first(rows):   # lazy, so a row is only marked seen once it's actually kept
         return (o for o in rows if not ((k := same_role(o)) in seen or seen.add(k)))
-    still_open = list(first(m for m in (valid_manual(m, today) for m in manual) if m))
+    still_open = list(first(m for m in (open_manual(m, today) for m in manual) if m))
     auto = [(o, l.get("date_posted")) for l in listings if (o := safe_opening(l, today))]
     auto.sort(key=lambda p: p[1] if isinstance(p[1], (int, float)) else 0, reverse=True)
     # Duplicates removed before the cap, so they don't push roles out; a role cut by the cap can still come from Reed.
     openings = list(islice(first(o for o, _ in auto), MAX_ITEMS))
     return still_open + openings + list(first(extra))
+
+
+def stamp(openings, now):
+    """Adds when this list was made to its first role, so Mercury can warn when the updates stop. An extra key on a
+    role, not a new shape: the file stays a plain list of roles, and older Mercury builds ignore keys they don't know."""
+    return [{**openings[0], "feed_updated": now.strftime("%Y-%m-%dT%H:%M:%SZ")}, *openings[1:]]
 
 
 def source_problem(listings, kept_auto, reed_failed, reed_searches):
@@ -311,16 +341,34 @@ def self_test():
     assert not keep({**base, "title": "Master's Quant Intern"}, today) and not keep({**base, "title": "Masters Intern"}, today)
     assert STUDENT_TITLE.search("Year in Industry Placement – Civil") and STUDENT_TITLE.search("Law Work Experience Week")
     assert not STUDENT_TITLE.search("Student Support Officer") and not STUDENT_TITLE.search("Graduate Civil Engineer")
-    # Bad entries are skipped, the rest kept.
+    # Broken listings are skipped, the rest kept.
     broken = [{**base, "company_name": "Good"}, {**base, "company_name": None, "title": None}, {**base, "date_posted": "x"},
               {"active": True, "is_visible": True, "category": "Quant", "locations": ["London, UK"], "title": "No firm"}]
-    bad_manual = [{"firm": "Ok", "role": "Spring week", "closes": ""}, {"role": "No firm"}, {"firm": "X", "role": "Y", "closes": "10/01/2027"},
-                  {"firm": "", "role": "Empty firm"}, "not an object",
-                  {"firm": "Num", "role": "R", "closes": 20270110}, {"firm": "Basic", "role": "R", "closes": "20270110"},
-                  {"firm": "Leap", "role": "R", "closes": "2027-02-29"}, {"firm": 123, "role": "R"}]
-    out = build(broken, bad_manual, today)
+    good = {"firm": "Ok", "role": "Spring week", "closes": "", "url": "https://example.com"}
+    out = build(broken, read_manual(json.dumps([good])), today)
     assert [o["firm"] for o in out] == ["Ok", "Good"], out   # bad date_posted, no title, no firm: skipped
     assert out[0]["closes"] is None
+    # Any mistake in manual.json stops the run, with an error that names the entry.
+    def manual_error(text):
+        try:
+            read_manual(text)
+        except ValueError as e:
+            return str(e)
+        raise AssertionError(f"accepted: {text}")
+    for bad, words in [({"role": "No firm"}, "firm"), ({"firm": "", "role": "Empty firm"}, "firm"), ({"firm": 123, "role": "R"}, "firm"),
+                       ({"firm": "X"}, "role"), ("not an object", "not an object"), ({"firm": "X", "role": "Y", "closes": "10/01/2027"}, "closes"),
+                       ({"firm": "Num", "role": "R", "closes": 20270110}, "closes"), ({"firm": "Basic", "role": "R", "closes": "20270110"}, "closes"),
+                       ({"firm": "Leap", "role": "R", "closes": "2027-02-29"}, "2027-02-29"), ({"firm": "P", "role": "R", "posted": "soon"}, "posted"),
+                       ({"firm": "L", "role": "R", "url": "www.example.com"}, "https://"), ({"firm": "T", "role": "R", "type": 1}, "type")]:
+        error = manual_error(json.dumps([good, bad]))
+        assert "entry 2" in error and words in error and "entry 1" not in error, error
+    assert "entry 1" in (e := manual_error('[{"firm": "A"}, {"role": "B"}]')) and "entry 2" in e   # every mistake at once
+    assert "line 2" in manual_error('[{"firm": "A", "role": "R"}\n {"firm": "B", "role": "R"}]')    # missing comma
+    assert "list" in manual_error('{"firm": "A", "role": "R"}')
+    assert read_manual("[]") == [] and read_manual('[{"firm": "A", "role": "R", "url": null}]')
+    # The run time goes on the first role only; the list keeps its shape.
+    stamped = stamp(out, dt.datetime(2026, 12, 19, 6, 17, tzinfo=dt.timezone.utc))
+    assert stamped[0] == {**out[0], "feed_updated": "2026-12-19T06:17:00Z"} and stamped[1:] == out[1:]
     # The season follows the recruiting year; a missing new repo falls back to last season's.
     asked = []
     def fake_fetch(url):
@@ -356,11 +404,15 @@ def main():
     if "--self-test" in sys.argv:
         return self_test()
     today = dt.date.today()
-    listings = fetch_listings(today)
     manual_path = os.path.join(HERE, "manual.json")
-    manual = json.load(open(manual_path)) if os.path.exists(manual_path) else []
-    if not isinstance(manual, list):
-        sys.exit("manual.json must be a list of roles ([...]); leaving the gist unchanged.")
+    try:   # first, so a typo shows at once
+        manual = []
+        if os.path.exists(manual_path):
+            with open(manual_path, encoding="utf-8") as f:
+                manual = read_manual(f.read())
+    except ValueError as e:
+        sys.exit(f"{e}\nNothing was uploaded: the published list stays as it was.")
+    listings = fetch_listings(today)
     reed_key = os.environ.get("REED_API_KEY")
     extra, reed_failed = job_board_openings(lambda k: reed_search(reed_key, k), today) if reed_key else ([], 0)
     print(f"Reed: {len(extra)} roles" if reed_key else "Reed: no key set, skipped", file=sys.stderr)
@@ -372,7 +424,7 @@ def main():
     if not openings:
         # Never overwrite a working feed with an empty one (e.g. the source changed format).
         sys.exit("No openings found; leaving the gist unchanged.")
-    content = json.dumps(openings, indent=1, ensure_ascii=False)
+    content = json.dumps(stamp(openings, dt.datetime.now(dt.timezone.utc)), indent=1, ensure_ascii=False)
     gist_id, token = os.environ.get("GIST_ID"), os.environ.get("GIST_TOKEN")
     if not (gist_id and token):
         print(content)

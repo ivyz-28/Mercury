@@ -48,6 +48,19 @@ final class ICSTests: XCTestCase {
         XCTAssertEqual(events["e"]?.title, "Back\\nslash, and line")
     }
 
+    func testUnreadableItemsAreCounted() {
+        let text = calendar(event("a", "Good is due", ":20990110T100000Z") + event("b", "Impossible is due", ";VALUE=DATE:20990230")
+                            + event("c", "Nonsense is due", ":soon") + "BEGIN:VEVENT\r\nUID:d\r\nSUMMARY:No date is due\r\nEND:VEVENT\r\n"
+                            + "BEGIN:VEVENT\r\nUID:e\r\nSUMMARY:Cancelled is due\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n")
+        let r = parseDeadlines(Data(text.utf8), deadlinesOnly: true, now: .now)
+        XCTAssertEqual(r.events.map(\.uid), ["a"])
+        XCTAssertEqual(r.unreadable, 3)   // cancelled ones are left out on purpose
+        XCTAssertNil(r.message)           // a message would make FeedCache throw the good events away
+        let cutOff = "BEGIN:VCALENDAR\r\n" + event("a", "Good is due", ":20990110T100000Z") + "BEGIN:VEVENT\r\nUID:z\r\nDTSTART:2099"
+        XCTAssertEqual(parseDeadlines(Data(cutOff.utf8), deadlinesOnly: true, now: .now).unreadable, 1)
+        XCTAssertEqual([0, 1, 4].map(unreadableMessage), [nil, "1 calendar item couldn't be read.", "4 calendar items couldn't be read."])
+    }
+
     func testMidnightDeadlineShowsTheNightBefore() {
         let d = ICS.parse(calendar(event("m", "Essay is due", ":20990111T000000"))).first!
         let cal = Calendar.current
@@ -100,6 +113,25 @@ final class FeedTests: XCTestCase {
         XCTAssertNil(r.message)
         XCTAssertEqual(Set(r.openings.map(\.firm)), ["Good", "Rolling Co"])
         XCTAssertNil(r.openings.first { $0.firm == "Rolling Co" }?.closes)
+    }
+
+    /// Only the script's own run time counts: no stamp, or a fresh run that found nothing new, gives no warning.
+    func testStaleListWarning() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func warning(_ json: String) -> String? { staleMessage(updated: feedUpdated(Data(json.utf8)), now: now) }
+        func feed(hoursAgo: Double) -> String {
+            let at = now.addingTimeInterval(-hoursAgo * 3600).formatted(.iso8601)
+            return #"[{"firm":"A","role":"R","posted":"2020-01-01","feed_updated":"\#(at)"},{"firm":"B","role":"R"}]"#
+        }
+        XCTAssertNil(warning(feed(hoursAgo: 1)))
+        XCTAssertNil(warning(feed(hoursAgo: 47)))
+        XCTAssertTrue(warning(feed(hoursAgo: 48))?.hasPrefix("Not updated since ") == true)
+        XCTAssertNil(warning(#"[{"firm":"A","role":"R","posted":"2020-01-01"}]"#))
+        XCTAssertNil(warning(#"[{"firm":"A","role":"R","feed_updated":"yesterday"}]"#))
+        XCTAssertNil(warning("[]"))
+        XCTAssertNil(warning("<html>"))
+        // The extra key changes nothing about the roles themselves.
+        XCTAssertEqual(parseOpenings(Data(feed(hoursAgo: 1).utf8), keyword: nil, now: now).openings.map(\.firm), ["A", "B"])
     }
 
     func testAllBadEntriesGiveAMessage() {
