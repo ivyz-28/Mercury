@@ -1,3 +1,6 @@
+#if os(macOS)
+import ServiceManagement
+#endif
 import SwiftUI
 import UniformTypeIdentifiers
 import UserNotifications
@@ -80,6 +83,9 @@ struct SettingsView: View {
                 .task(id: reminderLead) {
                     notificationsBlocked = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
                 }
+                #if os(macOS)
+                LoginItemSection()
+                #endif
                 Section {
                     TextField("Internships list link", text: $feedURL, prompt: Text("https://gist.githubusercontent.com/…/raw/openings.json"))
                         .labelsHidden()
@@ -189,3 +195,43 @@ struct SettingsView: View {
         }
     }
 }
+
+#if os(macOS)
+/// "Open Mercury at login". macOS keeps this setting and you can change it in System Settings too, so it's always
+/// read from there, never saved.
+struct LoginItemSection: View {
+    @State private var status = SMAppService.mainApp.status
+    @State private var problem: String?
+
+    var body: some View {
+        Section {
+            Toggle("Open Mercury at login", isOn: Binding(get: { status == .enabled }, set: change))
+            if status == .requiresApproval {
+                Button("Open Login Items in System Settings…") { SMAppService.openSystemSettingsLoginItems() }
+            }
+        } header: { Text("Menu bar") } footer: {
+            if status == .requiresApproval {
+                Text("macOS is blocking this. Turn Mercury on in System Settings → General → Login Items.").foregroundStyle(.orange)
+            } else if let problem {
+                Text("macOS didn't change this: \(problem)").foregroundStyle(.orange)
+            } else {
+                Text("Close the window and Mercury stays in the menu bar, checking your calendars every 30 minutes so new "
+                     + "deadlines get reminders too. If you quit it, only the reminders already set will show. "
+                     + "Opened at login, it starts in the menu bar without a window.")
+            }
+        }
+        // Coming back from System Settings, where it may have changed.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            status = SMAppService.mainApp.status
+        }
+    }
+
+    private func change(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            problem = nil
+        } catch { problem = error.localizedDescription }
+        status = SMAppService.mainApp.status   // what macOS says, not what was asked for
+    }
+}
+#endif

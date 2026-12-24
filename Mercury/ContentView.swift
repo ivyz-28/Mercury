@@ -12,33 +12,21 @@ struct ContentView: View {
     @State private var search = ""
     @Environment(\.scenePhase) private var scenePhase
 
-    @Environment(RoleStore.self) private var savedStore   // one for the whole app, so two windows never save over each other
+    @Environment(Loader.self) private var loader   // one for the whole app, so every window shows the same data
     @AppStorage(Reminders.key, store: SharedStore.defaults) private var reminderLead = 0
-    @State private var deadlines: [Deadline] = []
-    @State private var openings: [Opening] = []
-    @State private var problems: [String] = []
-    @State private var loading = false
     @State private var month = Calendar.current.dateInterval(of: .month, for: .now)!.start
     @State private var selectedDay: Date?
     @State private var filter: ItemKind?
     @State private var tab = Tab.open
     @State private var showSettings = false
-    @State private var oaCompanies = OALinks.cached
     @State private var width: CGFloat = 1000
     @AppStorage("appearance") private var appearance = "system"
-    @State private var reloads = 0   // the newest reload wins: an older or cancelled one never overwrites it
     #if DEBUG
     @AppStorage("debug.useTestData") private var useTestData = false   // Developer menu in the menu bar
-    /// Test data gets its own stars, hides and applications (empty each time Mercury starts, shared by its windows),
-    /// so trying things out never touches, or shows, your real ones.
-    private static let testStore: RoleStore = {
-        UserDefaults.standard.removePersistentDomain(forName: "mercury.testdata")
-        return RoleStore(defaults: UserDefaults(suiteName: "mercury.testdata")!)
-    }()
-    private var store: RoleStore { useTestData ? Self.testStore : savedStore }
-    #else
-    private var store: RoleStore { savedStore }
     #endif
+    private var store: RoleStore { loader.store }
+    private var deadlines: [Deadline] { loader.deadlines }
+    private var openings: [Opening] { loader.openings }
 
     var body: some View {
         let lists = lists()
@@ -63,9 +51,9 @@ struct ContentView: View {
             .toolbar {
                 ToolbarItem { FilterMenu(filter: $filter, kinds: legendKinds, names: legendNames).labelStyle(.titleAndIcon) }
                 ToolbarItem {
-                    Button { Task { await reload() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                    Button { Task { await loader.reload() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                         .labelStyle(.titleAndIcon)
-                        .disabled(loading)
+                        .disabled(loader.loading)
                         .help("Load the latest deadlines and roles")
                 }
                 ToolbarItem {
@@ -77,14 +65,10 @@ struct ContentView: View {
             .sheet(isPresented: $showSettings) { SettingsView(moodleURL: $moodleURL, feedURL: $feedURL, interestsRaw: $interestsRaw) }
             // Widgets follow the role types and links too.
             .onChange(of: "\(interestsRaw)\n\(moodleURL)\n\(feedURL)") { WidgetCenter.shared.reloadAllTimelines() }
-            // Reload when the app comes back to the front and every 30 minutes, so urgency never goes stale overnight.
-            .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await reload() } } }
-            .onChange(of: store.submitted) { Task { await scheduleReminders() } }
-            .onChange(of: reminderLead) { Task { await scheduleReminders() } }
-
-            .task {
-                while (try? await Task.sleep(for: .seconds(30 * 60))) != nil { await reload() }
-            }
+            // Reload when the app comes back to the front (and every 30 minutes: see Loader.keepUpToDate).
+            .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await loader.reload() } } }
+            .onChange(of: store.submitted) { Task { await loader.scheduleReminders() } }
+            .onChange(of: reminderLead) { Task { await loader.scheduleReminders() } }
             #if DEBUG
             .task(id: "\(moodleURL)\n\(feedURL)\n\(useTestData)") { await reloadSoon() }
             #else
@@ -161,9 +145,9 @@ struct ContentView: View {
     }
 
     private func list<Top: View>(_ items: [Item], top: Top) -> some View {
-        ItemList(items: items, tab: tab, selectedDay: $selectedDay, problems: problems, filter: filter,
+        ItemList(items: items, tab: tab, selectedDay: $selectedDay, problems: loader.problems, filter: filter,
                  filterName: filter.map { legendNames[$0] ?? $0.rawValue }, search: search,
-                 noInterests: Interests.decode(interestsRaw).isEmpty, loading: loading, top: top)
+                 noInterests: Interests.decode(interestsRaw).isEmpty, loading: loader.loading, top: top)
     }
 
     // MARK: Items per tab
@@ -187,7 +171,7 @@ struct ContentView: View {
         return Item(id: "o-\(o.rowID)", kind: o.kind, title: o.displayFirm,
              detail: o.role.trimmingCharacters(in: .whitespaces).isEmpty ? nil : o.role, date: gone ? nil : o.closes, dateOnly: true,
              note: gone ? closed ?? "Not in the list now" : o.posted.map { "Posted " + dateText($0) } ?? (o.closes == nil ? "Rolling" : nil),
-             location: o.location, prepLinks: OALinks.links(firm: o.firm, kind: o.kind, companies: oaCompanies), opening: o)
+             location: o.location, prepLinks: OALinks.links(firm: o.firm, kind: o.kind, companies: loader.oaCompanies), opening: o)
     }
 
     /// Open tab: coursework plus roles you haven't hidden or applied for.
@@ -220,7 +204,7 @@ struct ContentView: View {
                              date: nil, dateOnly: true,
                              note: "Applied " + a.appliedOn.formatted(.dateTime.day().month(.abbreviated).year()),
                              location: a.location,
-                             prepLinks: OALinks.links(firm: a.firm, kind: ItemKind(rawValue: a.kind) ?? .other, companies: oaCompanies))
+                             prepLinks: OALinks.links(firm: a.firm, kind: ItemKind(rawValue: a.kind) ?? .other, companies: loader.oaCompanies))
                 i.appliedID = a.id
                 // Still in the feed: its live entry. Gone: the saved one, so its application page still opens.
                 i.opening = openings.first { $0.id == a.id }
@@ -263,69 +247,15 @@ struct ContentView: View {
 
     // MARK: Loading
 
-    /// Deadline reminders follow the loaded deadlines, the submitted ticks and the Settings choice.
-    private func scheduleReminders() async {
-        var events = deadlines
-        #if DEBUG
-        if useTestData { events = [] }   // never remind about test data (and clear any left from it)
-        #endif
-        await Reminders.schedule(events, submitted: store.submitted, lead: reminderLead)
-    }
-
     /// While Settings is open, wait for typing to pause before reloading, so half-typed links don't flash errors.
     private func reloadSoon() async {
         if showSettings {
             guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }   // cancelled: another key was pressed
         }
-        await reload()
-    }
-
-    private func reload() async {
-        reloads += 1
-        let mine = reloads
-        loading = true
-        defer { if mine == reloads { loading = false } }
-        // The company lists load alongside the feeds, so they never hold up the deadlines.
-        async let prep: Void = OALinks.refreshIfStale()
-        let d: (events: [Deadline], message: String?)
-        let o: (openings: [Opening], message: String?)
-        var moodleMissing = calendarLinks(moodleURL).isEmpty, feedMissing = feedURL.isEmpty
-        #if DEBUG
-        if useTestData {
-            (d, o) = (TestFixtures.appDeadlines, TestFixtures.appOpenings)
-            oaCompanies = TestFixtures.prepCompanies
-            (moodleMissing, feedMissing) = (false, false)
-        } else {
-            async let dl = loadDeadlines(urlString: moodleURL, deadlinesOnly: true)
-            async let ol = loadOpenings(urlString: feedURL, keyword: nil)
-            (d, o) = await (dl, ol)
-        }
-        #else
-        async let dl = loadDeadlines(urlString: moodleURL, deadlinesOnly: true)
-        async let ol = loadOpenings(urlString: feedURL, keyword: nil)
-        (d, o) = await (dl, ol)
-        #endif
-        // A newer reload started (links changed, test data switched) or this one was cancelled: its results are stale.
-        guard mine == reloads, !Task.isCancelled else { return }
-        deadlines = d.events
-        openings = o.openings
-        store.migrate(o.openings)
-        store.saveStarredDetails(from: o.openings)
-        await scheduleReminders()
-        await prep
-        guard mine == reloads else { return }
-        #if DEBUG
-        if !useTestData { oaCompanies = OALinks.cached }
-        #else
-        oaCompanies = OALinks.cached
-        #endif
-        problems = [
-            moodleMissing ? "Add your Moodle or Canvas calendar link in Settings." : d.message,
-            feedMissing ? "Add the internships list link in Settings." : o.message.map { "Internships: \($0)" },
-        ].compactMap { $0 }
+        await loader.reload()
     }
 }
 
 #Preview {
-    ContentView().environment(RoleStore())
+    ContentView().environment(Loader(RoleStore()))
 }

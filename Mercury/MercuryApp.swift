@@ -3,25 +3,41 @@ import SwiftUI
 @main
 struct MercuryApp: App {
     @AppStorage("appearance") private var appearance = "system"   // set in Settings
-    /// Stars, hides, applications and submitted ticks: one copy shared by every window (⌘N), so windows never
-    /// save over each other.
-    @State private var store = RoleStore(moveFrom: .standard)
+    @State private var loader: Loader
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor private var delegate: AppDelegate
+    #endif
 
-    init() { SharedStore.moveLinksToGroup() }   // before ContentView reads them
+    init() {
+        SharedStore.moveLinksToGroup()   // before anything reads them
+        let loader = Loader(RoleStore(moveFrom: .standard))
+        _loader = State(initialValue: loader)
+        loader.keepUpToDate()
+    }
 
     var body: some Scene {
         #if os(macOS)
         WindowGroup {
-            ContentView().environment(store)   // applies the Appearance setting itself
+            ContentView().environment(loader)   // applies the Appearance setting itself
         }
         .defaultSize(width: 1000, height: 650)
         .commands { DeveloperCommands() }
+        // Closing the window leaves Mercury here, still loading new deadlines and setting their reminders.
+        MenuBarExtra("Mercury", systemImage: "graduationcap") {
+            Button("Open Mercury") {
+                // The same as clicking the Dock icon: shows the open window, or makes one if there's none.
+                // (openWindow would add a second window each time.)
+                NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: .init())
+            }
+            Divider()
+            Button("Quit Mercury") { NSApp.terminate(nil) }
+        }
         #if DEBUG
         Window("Widget test gallery", id: "gallery") { WidgetGallery() }
         #endif
         #else
         WindowGroup {
-            ContentView().environment(store).preferredColorScheme(scheme)
+            ContentView().environment(loader).preferredColorScheme(scheme)
         }
         #endif
     }
@@ -36,6 +52,17 @@ struct MercuryApp: App {
     }
     #endif
 }
+
+#if os(macOS)
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Opened by macOS at login (Settings → Open Mercury at login): start in the menu bar, without a window.
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent, event.eventID == kAEOpenApplication,
+              event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem else { return }
+        for window in NSApp.windows where window.canBecomeMain { window.close() }
+    }
+}
+#endif
 
 /// Debug builds signed by the developer's own team only: a Developer menu in the menu bar. Students build with their
 /// own team (and Xcode's ▶ makes Debug builds), so they never see it.

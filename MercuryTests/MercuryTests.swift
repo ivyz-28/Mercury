@@ -520,6 +520,19 @@ final class ReminderTests: XCTestCase {
         XCTAssertEqual(daily.first?.fireDate, now)
     }
 
+    /// Mercury in the menu bar, window closed: each reload plans again, and a deadline added since gets its reminder
+    /// (at once if it's already due soon) without repeating the ones that went out.
+    func testADeadlineAddedLaterGetsItsReminder() {
+        let first = Reminders.plan([due("a", hours: 2)], submitted: [], lead: 86400, now: now)
+        let sent = Set(first.map(\.record))
+        let halfHourLater = now.addingTimeInterval(1800)
+        let second = Reminders.plan([due("a", hours: 2), due("new", hours: 72), due("soon", hours: 5)],
+                                    submitted: [], lead: 86400, now: halfHourLater, sent: sent)
+        XCTAssertEqual(second.map(\.id), ["deadline.soon", "deadline.new"])
+        XCTAssertEqual(second[0].fireDate, halfHourLater)
+        XCTAssertEqual(second[1].fireDate, now.addingTimeInterval(48 * 3600))
+    }
+
     func testOffAndNonDeadlines() {
         XCTAssertTrue(Reminders.plan([due("a", hours: 30)], submitted: [], lead: 0, now: now).isEmpty)
         XCTAssertTrue(Reminders.plan([due("a", hours: 30, title: "Lecture")], submitted: [], lead: 3600, now: now).isEmpty)

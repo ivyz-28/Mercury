@@ -1,0 +1,110 @@
+import Observation
+import SwiftUI
+
+/// Loads the calendars and the internships list, once for every window, and keeps the deadline reminders in step.
+/// It belongs to the app, not to a window: Mercury carries on in the menu bar after its window is closed, and a
+/// deadline added then still gets its reminder.
+@MainActor @Observable
+final class Loader {
+    private(set) var deadlines: [Deadline] = []
+    private(set) var openings: [Opening] = []
+    private(set) var problems: [String] = []
+    private(set) var loading = false
+    private(set) var oaCompanies = OALinks.cached
+    private var reloads = 0   // the newest reload wins: an older or cancelled one never overwrites it
+    private var loaded = false
+
+    /// Stars, hides, applications and submitted ticks: one copy shared by every window (⌘N), so windows never
+    /// save over each other.
+    private let savedStore: RoleStore
+    #if DEBUG
+    /// Test data gets its own stars, hides and applications (empty each time Mercury starts, shared by its windows),
+    /// so trying things out never touches, or shows, your real ones.
+    private static let testStore: RoleStore = {
+        UserDefaults.standard.removePersistentDomain(forName: "mercury.testdata")
+        return RoleStore(defaults: UserDefaults(suiteName: "mercury.testdata")!)
+    }()
+    private var useTestData: Bool { UserDefaults.standard.bool(forKey: "debug.useTestData") }   // Developer menu in the menu bar
+    var store: RoleStore { useTestData ? Self.testStore : savedStore }
+    #else
+    var store: RoleStore { savedStore }
+    #endif
+
+    init(_ store: RoleStore) { savedStore = store }
+
+    /// Reloads every 30 minutes, with or without a window, so urgency never goes stale overnight and reminders cover
+    /// new deadlines. The app calls it once, at launch.
+    func keepUpToDate() {
+        Task {
+            // The first window loads by itself. Opened at login there's no window, so load here.
+            try? await Task.sleep(for: .seconds(10))
+            if !loaded && !loading { await reload() }
+            while (try? await Task.sleep(for: .seconds(30 * 60))) != nil { await reload() }
+        }
+        #if os(macOS)
+        Task {
+            for await _ in NSWorkspace.shared.notificationCenter.notifications(named: NSWorkspace.didWakeNotification) {
+                // shortcut: a fixed wait for Wi-Fi to reconnect; if it takes longer, the next 30-minute reload catches up.
+                try? await Task.sleep(for: .seconds(15))
+                await reload()
+            }
+        }
+        #endif
+    }
+
+    /// Deadline reminders follow the loaded deadlines, the submitted ticks and the Settings choice.
+    func scheduleReminders() async {
+        #if DEBUG
+        if useTestData { return }   // never remind about test data, and leave the real reminders in place
+        #endif
+        await Reminders.schedule(deadlines, submitted: store.submitted, lead: SharedStore.defaults.integer(forKey: Reminders.key))
+    }
+
+    func reload() async {
+        reloads += 1
+        let mine = reloads
+        loading = true
+        defer { if mine == reloads { loading = false } }
+        let calendars = SharedStore.defaults.string(forKey: SharedStore.calendarKey)
+        let feed = SharedStore.defaults.string(forKey: SharedStore.feedKey) ?? ""
+        // The company lists load alongside the feeds, so they never hold up the deadlines.
+        async let prep: Void = OALinks.refreshIfStale()
+        let d: (events: [Deadline], message: String?)
+        let o: (openings: [Opening], message: String?)
+        var moodleMissing = calendarLinks(calendars).isEmpty, feedMissing = feed.isEmpty
+        #if DEBUG
+        if useTestData {
+            (d, o) = (TestFixtures.appDeadlines, TestFixtures.appOpenings)
+            oaCompanies = TestFixtures.prepCompanies
+            (moodleMissing, feedMissing) = (false, false)
+        } else {
+            async let dl = loadDeadlines(urlString: calendars, deadlinesOnly: true)
+            async let ol = loadOpenings(urlString: feed, keyword: nil)
+            (d, o) = await (dl, ol)
+        }
+        #else
+        async let dl = loadDeadlines(urlString: calendars, deadlinesOnly: true)
+        async let ol = loadOpenings(urlString: feed, keyword: nil)
+        (d, o) = await (dl, ol)
+        #endif
+        // A newer reload started (links changed, test data switched) or this one was cancelled: its results are stale.
+        guard mine == reloads, !Task.isCancelled else { return }
+        loaded = true
+        deadlines = d.events
+        openings = o.openings
+        store.migrate(o.openings)
+        store.saveStarredDetails(from: o.openings)
+        await scheduleReminders()
+        await prep
+        guard mine == reloads else { return }
+        #if DEBUG
+        if !useTestData { oaCompanies = OALinks.cached }
+        #else
+        oaCompanies = OALinks.cached
+        #endif
+        problems = [
+            moodleMissing ? "Add your Moodle or Canvas calendar link in Settings." : d.message,
+            feedMissing ? "Add the internships list link in Settings." : o.message.map { "Internships: \($0)" },
+        ].compactMap { $0 }
+    }
+}
