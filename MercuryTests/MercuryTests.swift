@@ -1,6 +1,7 @@
 // Unit tests for the logic shared by the app and the widgets. The Shared folder is compiled into this test bundle,
 // so the tests run without opening Mercury. Run with ⌘U in Xcode.
 
+import WidgetKit
 import XCTest
 
 private var settingsMade = 0
@@ -302,6 +303,43 @@ final class WidgetPagingTests: XCTestCase {
         XCTAssertEqual(scrollOffset(kind: "t", count: 10, limit: 3, override: 4), 3)
         XCTAssertEqual(scrollOffset(kind: "t", count: 10, limit: 3, override: 999), 9)
         XCTAssertEqual(scrollOffset(kind: "t", count: 0, limit: 3, override: 6), 0)
+    }
+
+    /// Heights left for the content of the 164 pt tall widgets on a Mac, with 11 and 16 pt margins.
+    func testAWarningCostsALineNotARow() {
+        for height in [138.0, 128] {
+            for family in [WidgetFamily.systemSmall, .systemMedium] {
+                XCTAssertEqual(rowFit(height: height, family: family, warning: false).limit, 2)
+                XCTAssertEqual(rowFit(height: height, family: family, warning: true).limit, 2)
+            }
+        }
+        XCTAssertEqual(rowFit(height: 334, family: .systemLarge, warning: false).limit, 7)
+        XCTAssertEqual(rowFit(height: 334, family: .systemLarge, warning: true).limit, 7)
+        XCTAssertEqual(rowFit(height: 40, family: .systemMedium, warning: true).limit, 1)   // never 0: pages divide by it
+    }
+
+    func testRowsFitAndTheArrowsShowEachOnce() {
+        for family in [WidgetFamily.systemSmall, .systemMedium, .systemLarge] {
+            for height in stride(from: family == .systemLarge ? 300.0 : 105, through: family == .systemLarge ? 400 : 160, by: 1) {
+                for warning in [false, true] {
+                    let fit = rowFit(height: height, family: family, warning: warning)
+                    // Drawn heights: header and its gap 31 pt (34 on Large), rows 32 or 48, warning line 15, 6 between.
+                    let row = fit.threeLine ? 48.0 : 32
+                    let used = (family == .systemLarge ? 34.0 : 31) + (warning ? 21 : 0) + Double(fit.limit) * (row + 6) - 6
+                    XCTAssertLessThanOrEqual(used, height, "\(family) \(height) \(warning)")
+                    for count in [1, 2, 3, 7, 8, 20] {
+                        var seen: [Int] = [], offset = 0
+                        while true {   // what the down arrow does until it is dimmed
+                            offset = scrollOffset(kind: "t", count: count, limit: fit.limit, override: offset)
+                            seen += (0..<count).dropFirst(offset).prefix(fit.limit)
+                            if offset + fit.limit >= count { break }
+                            offset += fit.limit
+                        }
+                        XCTAssertEqual(seen, Array(0..<count), "\(family) \(height) \(warning)")
+                    }
+                }
+            }
+        }
     }
 }
 

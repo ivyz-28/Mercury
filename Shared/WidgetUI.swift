@@ -197,10 +197,11 @@ struct StarredToggle: View {
 
 /// How many rows fit in the widget's real height, so lists never overflow the top or leave an empty band.
 /// Header ≈ 22 pt (26 on Large) + 8; rows ≈ 34 pt (2 lines) or 49 pt (3 lines), 6 pt apart.
-/// Small uses 3-line rows if two of them fit.
-private func rowFit(height: CGFloat, family: WidgetFamily) -> (limit: Int, threeLine: Bool) {
+/// Small uses 3-line rows if two of them fit. A warning costs one line (15 + 6 pt), not a whole row; it wraps to a
+/// second line only into space the rows leave over. Pages step by `limit` too, so it must not depend on the rows' content.
+func rowFit(height: CGFloat, family: WidgetFamily, warning: Bool) -> (limit: Int, threeLine: Bool) {
     let small = family == .systemSmall
-    let available = height - headerButtonSize(family) - 8
+    let available = height - headerButtonSize(family) - 8 - (warning ? 21 : 0)
     let threeLine = small && available >= 2 * 49 + 6
     let row: CGFloat = threeLine ? 49 : 34
     return (max(1, Int((available + 6) / (row + 6))), threeLine)
@@ -232,7 +233,7 @@ struct DeadlinesView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let fit = rowFit(height: geo.size.height, family: family)
+            let fit = rowFit(height: geo.size.height, family: family, warning: entry.message != nil)
             content(limit: fit.limit, threeLine: fit.threeLine)
         }
         .padding(.top, WidgetStyle.topInset)
@@ -240,7 +241,6 @@ struct DeadlinesView: View {
 
     private func content(limit: Int, threeLine: Bool) -> some View {
         let upcoming = self.upcoming   // filtered once per draw
-        let limit = entry.message == nil ? limit : max(1, limit - 1)   // the message takes a row; pages must match, or rows get skipped
         let offset = scrollOffset(kind: widgetStateKey("MoodleDeadlines", family), count: upcoming.count, limit: limit,
                                   override: pageOverride.map { $0 * limit })
         return VStack(alignment: .leading, spacing: 6) {
@@ -257,7 +257,7 @@ struct DeadlinesView: View {
             .padding(.bottom, 2)
             // One bad link shouldn't hide the deadlines the other links did load: show its message above them.
             if let message = entry.message {
-                Text(message).font(WidgetStyle.message).foregroundStyle(.secondary).lineLimit(upcoming.isEmpty ? nil : 2)
+                Text(message).font(WidgetStyle.message).foregroundStyle(.secondary).lineLimit(upcoming.isEmpty ? nil : 2).layoutPriority(1)
             } else if upcoming.isEmpty {
                 Text("Nothing due").font(WidgetStyle.rowTitle).foregroundStyle(.secondary)
             }
@@ -271,7 +271,6 @@ struct DeadlinesView: View {
                     }
                 }
             }
-            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
@@ -358,7 +357,7 @@ struct OpeningsView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let fit = rowFit(height: geo.size.height, family: family)
+            let fit = rowFit(height: geo.size.height, family: family, warning: entry.message != nil)
             content(limit: fit.limit, threeLine: fit.threeLine)
         }
         .padding(.top, WidgetStyle.topInset)
@@ -366,7 +365,6 @@ struct OpeningsView: View {
 
     private func content(limit: Int, threeLine: Bool) -> some View {
         let shown = self.shown   // filtered and sorted once per draw, not at each of its five uses below
-        let limit = entry.message == nil ? limit : max(1, limit - 1)   // the message takes a row; pages must match, or rows get skipped
         let offset = scrollOffset(kind: stateKey, count: shown.count, limit: limit,
                                   override: pageOverride.map { $0 * limit })
         return VStack(alignment: .leading, spacing: 6) {
@@ -386,7 +384,7 @@ struct OpeningsView: View {
                 .padding(.bottom, 2)
                 // Offline: the saved copy is listed below, with how old it is.
                 if let message = entry.message {
-                    Text(message).font(WidgetStyle.small).foregroundStyle(.secondary).lineLimit(1)
+                    Text(message).font(WidgetStyle.small).foregroundStyle(.secondary).lineLimit(2).layoutPriority(1)
                 }
                 if shown.isEmpty {
                     Text(starredOnly ? "No starred roles\(filter.map { " in \($0.rawValue)" } ?? "")"
@@ -403,7 +401,6 @@ struct OpeningsView: View {
                     }
                 }
             }
-            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
