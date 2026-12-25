@@ -55,6 +55,24 @@ groups a student has switched on in Settings:
 Examples: `"Law vacation scheme"`, `"Investment banking spring week"` (a spring week), `"Civil Service internship"`
 (Policy & Government), `"Structural engineering internship"` (Engineering).
 
+## Fields for the filters
+
+Four optional fields feed Mercury's filters. Roles from SimplifyJobs get them automatically when the source says; Reed's
+don't have them. You can add them in `manual.json` too:
+
+```json
+[
+  {"firm": "Example Ltd", "role": "Software Intern", "location": "London, UK",
+   "terms": ["Summer 2027"], "degrees": ["Bachelor's", "Master's"], "sponsorship": "Offers Sponsorship"}
+]
+```
+
+- `terms` (the season) and `degrees` are lists of text in quotes; `sponsorship` is text in quotes. The wrong shape stops
+  the run, like any other mistake.
+- `locations` is a list of every place, for when `location` leaves some out (`"London, UK +2"`). If it's there, the
+  location filter uses it instead of `location`, so list them all.
+- Spell values the same way each time, or the filter menu shows them as separate choices.
+
 ## Checking it
 
 `python3 update_feed.py --self-test` checks the filtering. Running it without `GIST_ID`/`GIST_TOKEN` prints the feed

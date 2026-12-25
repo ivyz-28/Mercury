@@ -8,7 +8,7 @@ A free Mac app for students. Works with Moodle and Canvas.</p>
 ![Mercury showing urgent Moodle and Canvas deadlines next to internships](docs/screenshots/app-dark.jpg)
 
 **Contents:** [What it does](#what-it-does) · [Install](#install) · [Set up](#set-up) ·
-[Widgets](#widgets) · [Problems?](#if-something-goes-wrong) · [Advanced](#advanced)
+[Widgets](#widgets) · [Shortcuts](#keyboard-shortcuts) · [Problems?](#if-something-goes-wrong) · [Advanced](#advanced)
 
 ## What it does
 
@@ -18,19 +18,32 @@ A free Mac app for students. Works with Moodle and Canvas.</p>
   engineering, research and more) and non-STEM ones (finance, consulting, law, policy, charity,
   media, marketing).
 - **Search** by company, role, city or course.
+- **Filter roles** by location, season, degree and visa sponsorship, from the **Everything** menu at
+  the top of the window. Roles that don't say are kept unless you untick **Keep roles that don't say**.
+  **Clear filters** shows everything again. Filters don't change the **Applied** tab or the widgets.
+  The shared UK list doesn't currently state visa sponsorship, so that choice can be empty.
 - **Track your progress.** Star roles, hide ones you don't want, mark applications as sent and
   tick off assignments once submitted. Move each application through **Applied → Online test →
-  Interview → Offer**, with your own notes. Changed your mind? Click the green **Applied** button and
-  confirm. This deletes the stage and your notes for good.
+  Interview → Offer**, or mark it **Rejected** or **Withdrawn**, with your own notes. Mercury shows
+  the date of each change (hover over **since …** to see them all). Changed your mind about applying?
+  Click the green **Applied** button and confirm. This deletes the stage, dates and notes for good.
+- **Interview and test dates.** Under **Applied**, click **Add dates**. They appear on the calendar
+  while the **Applied** tab is selected, unless the application is rejected or withdrawn.
 - **Keep what you star.** If a starred role leaves the internships list, it stays under **Starred**,
   with its link, marked **Not in the list now** or **Closed**.
 - **Spot new roles.** A green **NEW** badge marks roles posted today or yesterday.
 - **Reminders.** Get a notification an hour, three hours or a day before coursework is due
-  (Settings → Coursework reminders). If a deadline appears or moves when it's already that close, you
+  (**Settings → Notifications → Remind me**). The same choice covers the interviews and online tests
+  you've added. Coursework reminders have a **Mark submitted** button, and **Open in Moodle** or
+  **Open in Canvas** when the assignment has a link. If a deadline appears or moves when it's already that close, you
   get one reminder straight away. For all-day deadlines, the count starts from 9am that day. If
   Settings shows an orange note, turn notifications on in **System Settings → Notifications → Mercury**.
+- **Hear about new roles.** Turn on **Tell me about new roles** (off by default) under
+  **Settings → Notifications**. While Mercury is running, it sends one notification for the new roles
+  that match your role types and filters.
 - **Stays in the menu bar.** Closing the window leaves Mercury running behind its graduation-cap
-  icon, so new deadlines still get reminders. Click the icon to reopen or quit Mercury.
+  icon, so new deadlines still get reminders. Click the icon to reopen Mercury, change its settings or
+  quit.
 - **Get ready for interviews.** Click a company's name to open its application page, its
   online-assessment questions or its interview questions.
 
@@ -77,7 +90,8 @@ apps. It takes about 15 minutes, plus Xcode's download.
 
 ## Set up
 
-Click **Settings** (top right of Mercury's window). Everything below happens there.
+Click **Settings** (top right of Mercury's window), or press **⌘,**. It opens in its own window, and
+everything below happens there.
 
 ### 1. Add your coursework
 
@@ -114,9 +128,9 @@ ticks a whole group. Roles you've applied for always stay under **Applied**, wha
 
 - **Open Mercury at login** (under **Menu bar**) is off by default. Turn it on and Mercury starts
   in the menu bar, without a window, when you log in.
-- **Backup → Back up…** saves your starred, hidden and applied roles, their stages and notes, and
-  your submitted ticks to a file. **Restore…** replaces what Mercury has now with the file's
-  contents. Your calendar links are never in it.
+- **Backup → Back up…** saves your starred, hidden and applied roles, their stages, dates and notes,
+  and your submitted ticks to a file. **Restore…** replaces what Mercury has now with the file's
+  contents. Your calendar links are never in it. An older copy of Mercury can't restore a newer backup.
 
 ## Widgets
 
@@ -135,6 +149,16 @@ Both come in three sizes, with buttons to scroll, filter by type and show starre
 ![Internship openings widget with one role of each type and NEW badges](docs/screenshots/widget-internships.jpg)
 ![Deadlines widget showing Canvas assignments](docs/screenshots/widget-deadlines.jpg)
 
+## Keyboard shortcuts
+
+| Keys | What they do |
+|---|---|
+| **⌘F** | Search |
+| **⌘R** | Refresh |
+| **⌘1** to **⌘4** | Show **Open**, **Starred**, **Applied** or **Hidden** |
+| **↑** **↓**, then **Return** | Pick a row, then open its page |
+| **⌘,** | Settings |
+
 ## If something goes wrong
 
 | What you see | What to do |
@@ -148,7 +172,7 @@ Both come in three sizes, with buttons to scroll, filter by type and show starre
 | *Last updated 3 hours ago* | Mercury couldn't go online, so it's showing the last copy it saved. It updates once you're back online. |
 | *Not updated since …* | The internships list is 2 or more days old, so new roles may be missing. If the list is your own, check its **Actions** page on GitHub. |
 | *1 calendar item couldn't be read* | A date in your calendar is broken, so that deadline may be missing. Check Moodle or Canvas itself. |
-| A role type is empty, or a starred role is missing | Check that its type is ticked in Settings. Some types only fill up if your list has them. |
+| A role type is empty, or a starred role is missing | Check that its type is ticked in Settings, or click **Clear filters** above the list. Some types only fill up if your list has them. |
 | The widget says *No roles posted this week* | It only shows the last 7 days (the star button shows all your starred roles). Older roles are still in the app. |
 
 ## Advanced
@@ -175,6 +199,7 @@ always shows the newest version.
 | `closes` | Closing date, `yyyy-mm-dd`. The role disappears after it. |
 | `posted` | Posting date, `yyyy-mm-dd`. Used for the widget's last 7 days and NEW badge. |
 | `location`, `url` | Shown next to the company; `url` becomes the **Apply** link. |
+| `locations`, `terms`, `degrees`, `sponsorship` | Optional, for the filters. [How to write them](internship-feed/README.md#fields-for-the-filters). |
 
 ### Fill the list automatically
 
