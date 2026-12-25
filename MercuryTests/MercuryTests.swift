@@ -1,6 +1,7 @@
 // Unit tests for the logic shared by the app and the widgets. The Shared folder is compiled into this test bundle,
 // so the tests run without opening Mercury. Run with ⌘U in Xcode.
 
+import SwiftUI
 import WidgetKit
 import XCTest
 
@@ -305,17 +306,38 @@ final class WidgetPagingTests: XCTestCase {
         XCTAssertEqual(scrollOffset(kind: "t", count: 0, limit: 3, override: 6), 0)
     }
 
-    /// Heights left for the content of the 164 pt tall widgets on a Mac, with 11 and 16 pt margins.
+    /// Heights left for the content of the 164 pt tall widgets on a Mac, with 11, 16 and 18 pt margins (macOS 27 uses 18).
     func testAWarningCostsALineNotARow() {
-        for height in [138.0, 128] {
+        for height in [138.0, 128, 124] {
             for family in [WidgetFamily.systemSmall, .systemMedium] {
                 XCTAssertEqual(rowFit(height: height, family: family, warning: false).limit, 2)
                 XCTAssertEqual(rowFit(height: height, family: family, warning: true).limit, 2)
             }
         }
-        XCTAssertEqual(rowFit(height: 334, family: .systemLarge, warning: false).limit, 7)
-        XCTAssertEqual(rowFit(height: 334, family: .systemLarge, warning: true).limit, 7)
+        XCTAssertEqual(rowFit(height: 304, family: .systemLarge, warning: false).limit, 7)
+        XCTAssertEqual(rowFit(height: 304, family: .systemLarge, warning: true).limit, 6)
         XCTAssertEqual(rowFit(height: 40, family: .systemMedium, warning: true).limit, 1)   // never 0: pages divide by it
+    }
+
+    /// Draws the medium widget as macOS does (344 × 164 pt, 18 pt margins) and counts the rows' coloured bars.
+    @MainActor func testOfflineMediumWidgetDrawsTwoWholeRows() throws {
+        let now = Date.now
+        let openings = ["Jane Street", "Firm B", "Firm C", "Firm D"].map {
+            Opening(firm: $0, role: "FTTP", type: "Spring week", closes: now.addingTimeInterval(16 * 86400), posted: now, location: "London, UK")
+        }
+        let roles = RoleStore(defaults: try freshDefaults())
+        for age in ["5 minutes ago", "59 minutes ago", "23 hours ago", "yesterday"] {
+            let entry = OpeningsEntry(date: now, openings: openings, message: "Last updated \(age). Couldn't reach the internships list.")
+            let widget = OpeningsView(interestsOverride: Set(ItemKind.allCases), entry: entry, familyOverride: .systemMedium, pageOverride: 0,
+                                      filterOverride: .some(nil), starredOnlyOverride: false, roles: roles)
+                .padding(18).frame(width: 344, height: 164).background(.black)
+            let image = NSBitmapImageRep(cgImage: try XCTUnwrap(ImageRenderer(content: widget).cgImage))   // 1 pixel per point
+            let coloured = (0..<164).filter { (image.colorAt(x: 19, y: $0)?.saturationComponent ?? 0) > 0.5 }
+            let tops = coloured.filter { !coloured.contains($0 - 1) }
+            XCTAssertEqual(tops.count, 2, age)
+            XCTAssertGreaterThanOrEqual(coloured.count, 62, age)              // two whole 32 pt bars, less their round ends
+            XCTAssertLessThanOrEqual(try XCTUnwrap(coloured.last), 146, age)   // inside the bottom margin
+        }
     }
 
     func testRowsFitAndTheArrowsShowEachOnce() {

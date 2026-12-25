@@ -196,14 +196,15 @@ struct StarredToggle: View {
 }
 
 /// How many rows fit in the widget's real height, so lists never overflow the top or leave an empty band.
-/// Header ≈ 22 pt (26 on Large) + 8; rows ≈ 34 pt (2 lines) or 49 pt (3 lines), 6 pt apart.
+/// Heights as drawn: header and its gap 31 pt (34 on Large), rows 32 pt (2 lines) or 48 (3 lines), 6 pt apart.
+/// Don't round them up: with macOS's 18 pt margins, two rows and a warning fit the medium widget with 2 pt to spare.
 /// Small uses 3-line rows if two of them fit. A warning costs one line (15 + 6 pt), not a whole row; it wraps to a
 /// second line only into space the rows leave over. Pages step by `limit` too, so it must not depend on the rows' content.
 func rowFit(height: CGFloat, family: WidgetFamily, warning: Bool) -> (limit: Int, threeLine: Bool) {
     let small = family == .systemSmall
-    let available = height - headerButtonSize(family) - 8 - (warning ? 21 : 0)
+    let available = height - (family == .systemLarge ? 34 : 31) - (warning ? 21 : 0)
     let threeLine = small && available >= 2 * 49 + 6
-    let row: CGFloat = threeLine ? 49 : 34
+    let row: CGFloat = threeLine ? 49 : 32
     return (max(1, Int((available + 6) / (row + 6))), threeLine)
 }
 
@@ -324,7 +325,7 @@ struct OpeningsView: View {
 
     private var family: WidgetFamily { familyOverride ?? envFamily }
     private var small: Bool { family == .systemSmall }
-    private let roles = RoleStore()   // the app's starred / hidden / applied roles (shared store)
+    var roles = RoleStore()   // the app's starred / hidden / applied roles (shared store); tests pass an empty one
 
     private var interests: Set<ItemKind> { interestsOverride ?? Interests.selected }
     /// A filter left on a type you've since switched off in Settings falls back to all roles.
