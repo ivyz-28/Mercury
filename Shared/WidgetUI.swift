@@ -544,7 +544,7 @@ struct OpeningsView: View {
         [o.shortLocation, hasRole(o) ? o.role : nil, o.kind.rawValue, dateWords(o)].compactMap { $0 }.joined(separator: ", ")
     }
 
-    /// "Closes 19 Feb"; `short`: "By 19 Feb", with the year only from 11 months ahead. Not private: tested.
+    /// "Closes 19 Feb 2027"; `short`: "By 19 Feb", with the year only from 11 months away, as for "Posted 30 Dec". Not private: tested.
     func dateWords(_ o: Opening, short: Bool = false) -> String {
         let now = entry.date, cal = Calendar.current
         if short, let closes = o.closes, daysUntil(closes, now: now) >= 0 {
@@ -552,7 +552,10 @@ struct OpeningsView: View {
             return "By " + dateText(closes, now: near ? closes : now)   // seen from its own year, a date has no year
         }
         return o.closes.map { (daysUntil($0, now: now) < 0 ? "Closed " : "Closes ") + dateText($0, now: now) }
-            ?? o.posted.map { "Posted " + dateText($0, now: now) }
+            ?? o.posted.map { posted in
+                let near = posted > cal.date(byAdding: .month, value: -11, to: cal.startOfDay(for: now))!
+                return "Posted " + dateText(posted, now: short && near ? posted : now)
+            }
             ?? "Rolling"
     }
 

@@ -20,6 +20,12 @@ private extension XCTestCase {
     }
 }
 
+final class SharedStoreTests: XCTestCase {
+    func testTestsNeverOpenYourSavedSettings() {
+        XCTAssertEqual(SharedStore.groupID, "mercury.tests.shared")
+    }
+}
+
 final class ICSTests: XCTestCase {
     private func calendar(_ events: String) -> String { "BEGIN:VCALENDAR\r\n\(events)END:VCALENDAR\r\n" }
     private func event(_ uid: String, _ summary: String, _ start: String) -> String {
@@ -358,7 +364,7 @@ final class FeedCacheTests: XCTestCase {
     private let twoEvents = "BEGIN:VCALENDAR\r\n" + event(1) + event(2)   // cut off between events
     private var calendar: String { twoEvents + Self.event(3) + "END:VCALENDAR\r\n" }
     private var cutOff: [String] {
-        [twoEvents + "BEGIN:VEVENT\r\nUID:event-assignment-3\r\nDTSTART:2099", twoEvents, twoEvents + Self.event(3), twoEvents + Self.event(3) + "END:VCAL"]
+        ["Notice: something\r\n" + twoEvents, twoEvents + "BEGIN:VEVENT\r\nUID:event-assignment-3\r\nDTSTART:2099", twoEvents, twoEvents + Self.event(3), twoEvents + Self.event(3) + "END:VCAL"]
     }
 
     /// Always with the test's own storage: without `defaults` it would use your saved calendars.
@@ -416,7 +422,9 @@ final class FeedCacheTests: XCTestCase {
         badByte.insert(0xE9, at: badByte.range(of: Data(" is due".utf8))!.lowerBound)
         let unix = calendar.replacingOccurrences(of: "\r\n", with: "\n")
         let whole = [calendar, unix, "\u{FEFF}" + calendar, "\r\n " + calendar + " \r\n\r\n\t", "\u{FEFF}\n" + unix + "\n \n",
-                     calendar.lowercased(), String(calendar.dropLast())].map { (Data($0.utf8), 3) }
+                     calendar.lowercased(), String(calendar.dropLast()),
+                     "<br />\n<b>Notice</b>: something<br />\n" + calendar, "<div>Debug info</div>" + calendar,   // a site that prints its own errors
+                     calendar + "<!-- 0.2 s -->\n", calendar.trimmingCharacters(in: .newlines) + "\0"].map { (Data($0.utf8), 3) }
             + [(badByte, 3), (Data("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n".utf8), 0)]   // nothing due is fine
         for (_, link) in links {
             for (body, count) in whole {
@@ -595,7 +603,7 @@ final class WidgetPagingTests: XCTestCase {
                      familyOverride: .systemSmall, filterOverride: .some(nil), starredOnlyOverride: false, roles: RoleStore(defaults: try freshDefaults()))
     }
 
-    /// Small's two-line rows: "By", and the year only from 11 months ahead. Closed and posting dates keep theirs.
+    /// Small's two-line rows: "By", and the year only from 11 months away, for closing and posting dates. Closed dates keep theirs.
     @MainActor func testSmallRowDates() throws {
         func words(_ now: String, closes: String? = nil, posted: String? = nil, short: Bool = true) throws -> String {
             try small(on: now).dateWords(Opening(firm: "F", role: "R", type: nil, closes: try closes.map(date), posted: try posted.map(date)), short: short)
@@ -612,7 +620,10 @@ final class WidgetPagingTests: XCTestCase {
         XCTAssertEqual(try words("2026-12-26", closes: "2026-12-25"), try "Closed " + text("2026-12-25", year: false))
         XCTAssertEqual(try words("2027-01-02", closes: "2026-12-30"), try "Closed " + text("2026-12-30", year: true))
         XCTAssertEqual(try words("2026-12-26", posted: "2026-12-24"), try "Posted " + text("2026-12-24", year: false))
-        XCTAssertEqual(try words("2027-01-02", posted: "2026-12-30"), try "Posted " + text("2026-12-30", year: true))
+        for (posted, year) in [("2026-12-30", false), ("2026-02-03", false), ("2026-02-02", true), ("2025-12-30", true)] {
+            XCTAssertEqual(try words("2027-01-02", posted: posted), try "Posted " + text(posted, year: year))
+        }
+        XCTAssertEqual(try words("2027-01-02", posted: "2026-12-30", short: false), try "Posted " + text("2026-12-30", year: true))   // the other rows, VoiceOver
         XCTAssertEqual(try words("2026-12-26"), "Rolling")
     }
 
@@ -628,8 +639,8 @@ final class WidgetPagingTests: XCTestCase {
     /// Small's two-line rows: no city, no middle dot without a role name, and the longest date fits in 128 pt.
     @MainActor func testSmallRowsLeaveOutTheCityAndAStrayDot() throws {
         let widget = try small(on: "2026-12-26")
-        func width(_ firm: String, role: String = "", posted: String? = nil, city: String? = nil, threeLine: Bool = false) throws -> CGFloat {
-            let role = Opening(firm: firm, role: role, type: "Spring week", closes: nil, posted: try posted.map(date), location: city)
+        func width(_ firm: String, role: String = "", closes: String? = nil, posted: String? = nil, city: String? = nil, threeLine: Bool = false) throws -> CGFloat {
+            let role = Opening(firm: firm, role: role, type: "Spring week", closes: try closes.map(date), posted: try posted.map(date), location: city)
             return NSHostingView(rootView: widget.row(role, threeLine: threeLine)).fittingSize.width
         }
         let long = "A company with a very long name"
@@ -638,18 +649,21 @@ final class WidgetPagingTests: XCTestCase {
         let rolling = NSHostingView(rootView: Text("Rolling").font(WidgetStyle.small)).fittingSize.width
         XCTAssertEqual(try width("F", role: " "), rolling + 10, accuracy: 1)   // the bar and its gap are 10 pt
         XCTAssertGreaterThan(try width("F", role: "R"), rolling + 15)
+        // The row draws the short date, with a role name beside it and without.
+        let by = NSHostingView(rootView: Text(widget.dateWords(Opening(firm: "F", role: "", type: nil, closes: try date("2027-01-03"), posted: nil), short: true)).font(WidgetStyle.small)).fittingSize.width
+        for role in ["", "R"] { XCTAssertEqual(try width("F", role: role, closes: "2027-01-03") - by, try width("F", role: role) - rolling, accuracy: 2) }
         for month in 1...12 { XCTAssertLessThanOrEqual(try width("F", posted: String(format: "2025-%02d-28", month)), 128) }
     }
 
-    /// After New Year "Posted 1 Dec 2026" leaves no room for a readable role name: the date stands alone, not beside half a letter.
+    /// "Posted 1 Dec 2025", over 11 months old, leaves no room for a readable role name: the date stands alone, not beside half a letter.
     @MainActor func testSmallRowsNeverShowHalfALetter() throws {
         func drawn(_ role: String, on day: String) throws -> Data? {
-            let o = Opening(firm: "F", role: role, type: "Spring week", closes: nil, posted: try date("2026-12-01"))
+            let o = Opening(firm: "F", role: role, type: "Spring week", closes: nil, posted: try date("2025-12-01"))
             return ImageRenderer(content: try small(on: day).row(o, threeLine: false).frame(width: 128, alignment: .leading)).nsImage?.tiffRepresentation
         }
         let role = "First-year Discovery Programme"
-        XCTAssertEqual(try XCTUnwrap(drawn(role, on: "2027-01-02")), try drawn("", on: "2027-01-02"))
-        XCTAssertNotEqual(try XCTUnwrap(drawn(role, on: "2026-12-26")), try drawn("", on: "2026-12-26"))
+        XCTAssertEqual(try XCTUnwrap(drawn(role, on: "2026-12-26")), try drawn("", on: "2026-12-26"))
+        XCTAssertNotEqual(try XCTUnwrap(drawn(role, on: "2026-01-02")), try drawn("", on: "2026-01-02"))   // a month old: no year
     }
 
     /// Whatever the warning, its shortest form fits Small's 128 pt, and it stays one 15 pt line.

@@ -353,16 +353,19 @@ private func calendarText(_ data: Data) -> String {
 }
 
 /// False for a calendar cut off on the way. URLSession can't always tell: a chunked download without its last chunk,
-/// or one with no stated length, arrives as a success. `parseDeadlines` checks the first line.
+/// or one with no stated length, arrives as a success. Whatever a badly set up site adds after the end doesn't matter.
 private func isWholeCalendar(_ data: Data) -> Bool {
-    calendarText(data).split(whereSeparator: \.isNewline).last?.uppercased() == "END:VCALENDAR"
+    calendarText(data).uppercased().split(whereSeparator: \.isNewline).last { $0.hasPrefix("BEGIN:") || $0.hasPrefix("END:") }?
+        .hasPrefix("END:VCALENDAR") == true
 }
 
 /// Everything after the download: also used by the debug test gallery.
 func parseDeadlines(_ data: Data, deadlinesOnly: Bool, now: Date, site: CourseSite = .moodle)
     -> (events: [Deadline], message: String?, unreadable: Int) {
     let text = calendarText(data)
-    guard text.prefix(15).uppercased() == "BEGIN:VCALENDAR" else {
+    // Not only at the very start: a badly set up site can print a notice first. A web page that mentions a calendar isn't one.
+    let start = text.prefix(9).lowercased()
+    guard !start.hasPrefix("<!doctype"), !start.hasPrefix("<html"), text.range(of: "BEGIN:VCALENDAR", options: .caseInsensitive) != nil else {
         return ([], "\(site.rawValue) didn't return a calendar. Copy the link again and paste it.", 0)
     }
     var seen = Set<String>(), unreadable = 0

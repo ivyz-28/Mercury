@@ -8,6 +8,9 @@ enum SharedStore {
     /// Team-ID-prefixed App Group. On macOS this works with a free Personal Team (no provisioning profile).
     /// Read from this app's own signed entitlements, so it always matches whoever's Team signed the build.
     static let groupID: String = {
+        #if DEBUG
+        if NSClassFromString("XCTestCase") != nil { return "mercury.tests.shared" }   // tests never open your saved settings
+        #endif
         #if os(macOS)
         if let task = SecTaskCreateFromSelf(nil),
            let groups = SecTaskCopyValueForEntitlement(task, "com.apple.security.application-groups" as CFString, nil) as? [String],
