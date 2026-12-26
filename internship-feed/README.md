@@ -13,7 +13,9 @@ Builds `openings.json` for the Mercury app and uploads it to a GitHub gist every
   internships (e.g. "Placement Coordinator"), and repeats of the same firm, role and place.
 - **Safety stop:** if SimplifyJobs stops sending usable roles, or every Reed search fails, the run stops and the gist keeps
   its last good list.
-- **Your own roles:** anything in `manual.json` is added at the top and dropped after its closing date.
+- **Your own roles:** anything in `manual.json` is added at the top of `openings.json` and dropped after its closing date.
+  Mercury sorts them its own way: in the widget, a role with no `posted` date comes last, and one with no `closes` date
+  either shows only if it's a spring week (or you've starred it and are showing starred roles only).
 - **When it last ran:** the first role also carries `feed_updated` (for example `"2027-01-15T06:17:00Z"`). Mercury warns
   once that is 2 or more days old. A list you write by hand can leave it out.
 
@@ -28,9 +30,10 @@ Builds `openings.json` for the Mercury app and uploads it to a GitHub gist every
 
 `firm` and `role` are required text. Dates must be written in quotes as `"2027-01-15"` (year-month-day), and `url` must
 start with `https://` or `http://`. `"closes": ""` means rolling. Any mistake, such as `20270115`, `15/01/2027` or a
-missing comma, stops the run: the error names each bad entry (or the line), and the gist keeps its last list. Mercury puts each role in a group by the words in its `role` title, or in
-`type` when the title matches no group (checked top to bottom; the first group that matches wins), and only shows the
-groups a student has switched on in Settings:
+missing comma, stops the run: the error names each bad entry (or the line), and the gist keeps its last list. Mercury puts each role in a group by the words in its `type`
+(checked top to bottom; the first group that matches wins), and only shows the groups a student has switched on in
+Settings. Only for roles whose `url` is on reed.co.uk does it look at the `role` title first, and at `type` if the title
+matches no group.
 
 | Group in Mercury | Put one of these words in `type` |
 |---|---|

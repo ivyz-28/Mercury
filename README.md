@@ -139,9 +139,9 @@ out. They use the calendar links and the internships list link you pasted in Mer
 so there's nothing else to set up. (To show a different calendar or list in one widget, right-click it,
 choose **Edit Widget**, and paste that link.)
 
-- **Internship openings** shows roles from the **last 7 days**, newest first, with the same
-  **NEW** badge as the app. It follows your role types and leaves out roles you've hidden or
-  applied for.
+- **Internship openings** shows internships from the **last 7 days** and every open **spring week**
+  (they open months ahead), newest first, with the same **NEW** badge as the app. Roles with no posting
+  date come last. It follows your role types and leaves out roles you've hidden or applied for.
 - **Deadlines** shows your next Moodle and Canvas due dates. Submitted assignments drop off.
 
 Both come in three sizes, with buttons to scroll, filter by type and show starred roles only.
@@ -173,7 +173,8 @@ Both come in three sizes, with buttons to scroll, filter by type and show starre
 | *Not updated since …* | The internships list is 2 or more days old, so new roles may be missing. If the list is your own, check its **Actions** page on GitHub. |
 | *1 calendar item couldn't be read* | A date in your calendar is broken, so that deadline may be missing. Check Moodle or Canvas itself. |
 | A role type is empty, or a starred role is missing | Check that its type is ticked in Settings, or click **Clear filters** above the list. Some types only fill up if your list has them. |
-| The widget says *No roles posted this week* | It only shows the last 7 days (the star button shows all your starred roles). Older roles are still in the app. |
+| The widget says *No roles posted this week* or *No new roles in … this week* | Apart from spring weeks, it only shows the last 7 days (the star button shows all your starred roles). Older roles are still in the app. |
+| The widget says *No open spring weeks* | Your list has none open right now, apart from any you've hidden or applied for. |
 
 ## Advanced
 
@@ -197,7 +198,7 @@ always shows the newest version.
 | `firm`, `role` | Required. |
 | `type` | Picks the role's group and colour from its words: `"Law vacation scheme"` is Law, `"Investment banking spring week"` is a spring week, anything unrecognised is Other roles. [Full word list](internship-feed/README.md). |
 | `closes` | Closing date, `yyyy-mm-dd`. The role disappears after it. |
-| `posted` | Posting date, `yyyy-mm-dd`. Used for the widget's last 7 days and NEW badge. |
+| `posted` | Posting date, `yyyy-mm-dd`. Sets the widget's order, its last 7 days and the NEW badge. Without it a role comes last in the widget, and one that isn't a spring week shows there only if it has `closes`. |
 | `location`, `url` | Shown next to the company; `url` becomes the **Apply** link. |
 | `locations`, `terms`, `degrees`, `sponsorship` | Optional, for the filters. [How to write them](internship-feed/README.md#fields-for-the-filters). |
 
