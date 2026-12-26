@@ -242,14 +242,14 @@ enum TestFixtures {
     }
 
     // Mixed data for the app's "Use test data" mode.
-    static var appDeadlines: (events: [Deadline], message: String?) {
+    static var appDeadlines: (events: [Deadline], message: String?, line: [String]) {
         let events = ["M3", "M4", "M8", "M14"].flatMap { parseDeadlines(text(moodle, $0), deadlinesOnly: true, now: .now).events }
             + parseDeadlines(text(canvas, "C1"), deadlinesOnly: true, now: .now, site: .canvas).events
-        return (events.sorted { $0.date < $1.date }, nil)
+        return (events.sorted { $0.date < $1.date }, nil, [])
     }
-    static var appOpenings: (openings: [Opening], message: String?) {
+    static var appOpenings: (openings: [Opening], message: String?, line: [String]) {
         let roles = ["O5", "O7", "O18", "O19"].flatMap { parseOpenings(text(openings, $0), keyword: nil, now: .now).openings }
-        return (roles, nil)
+        return (roles, nil, [])
     }
 }
 
@@ -276,9 +276,9 @@ struct WidgetGallery: View {
                     let every = parseOpenings(Data(TestFixtures.openings.first { $0.0.hasPrefix("O19") }!.1.utf8), keyword: nil, now: .now)
                     let everyEntry = OpeningsEntry(date: .now, openings: every.openings, message: nil)
                     caseRow("O5 page 2") { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: mixedEntry, familyOverride: $0, pageOverride: 1, filterOverride: .some(nil)) }
-                    caseRow("O5 last page (▼ must be dimmed)") { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: mixedEntry, familyOverride: $0, pageOverride: 999, filterOverride: .some(nil)) }
+                    caseRow("O5 last page (▼ must be dimmed; Small: the arrow goes back to the first page)") { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: mixedEntry, familyOverride: $0, pageOverride: 999, filterOverride: .some(nil)) }
                     ForEach(ItemKind.roleKinds) { k in
-                        caseRow("O19 filtered to \(k.rawValue) (small: the filter capsule must fit beside ▲▼ and ☆)") { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: everyEntry, familyOverride: $0, filterOverride: .some(k)) }
+                        caseRow("O19 filtered to \(k.rawValue) (small: the filter capsule must fit beside the arrow and ☆)") { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: everyEntry, familyOverride: $0, filterOverride: .some(k)) }
                     }
                     caseRow("O5 Star on (shows only roles starred in the app; else 'No starred roles')") {
                         OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: mixedEntry, familyOverride: $0, filterOverride: .some(nil), starredOnlyOverride: true)

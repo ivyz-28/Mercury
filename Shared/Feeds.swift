@@ -211,28 +211,45 @@ func calendarLinks(_ string: String?) -> [String] {
 
 /// Loads every calendar link (Moodle and Canvas alike) and merges them, soonest first.
 /// `maxAge`: use a saved copy up to this many seconds old instead of downloading (see FeedCache.widgetMaxAge).
-func loadDeadlines(urlString: String?, deadlinesOnly: Bool, maxAge: TimeInterval = 0) async -> (events: [Deadline], message: String?) {
+/// `message` is the warning in full, `line` what the widgets can show of it in one line (see `warningLine`).
+func loadDeadlines(urlString: String?, deadlinesOnly: Bool, maxAge: TimeInterval = 0) async -> (events: [Deadline], message: String?, line: [String]) {
     var seenLinks = Set<String>()
     let links = calendarLinks(urlString).filter { seenLinks.insert($0).inserted }   // the same link pasted twice loads once
-    guard !links.isEmpty else { return ([], noCalendarMessage) }
-    let results = await withTaskGroup(of: (host: String, events: [Deadline], unreadable: Int, message: String?).self) { group in
+    guard !links.isEmpty else { return ([], noCalendarMessage, []) }
+    let results = await withTaskGroup(of: (host: String, events: [Deadline], unreadable: Int, problem: LoadProblem?).self) { group in
         for link in links {
             group.addTask {
                 let r = await loadCalendar(link, deadlinesOnly: deadlinesOnly, maxAge: maxAge)
-                return (feedURL(link)?.host ?? "", r.events, r.unreadable, r.message)
+                return (feedURL(link)?.host ?? "", r.events, r.unreadable, r.problem)
             }
         }
         return await group.reduce(into: []) { $0.append($1) }
     }
-    var seenMessages = Set<String>(), seenEvents = Set<String>()
-    let messages = results.compactMap(\.message).filter { seenMessages.insert($0).inserted }
-        + [unreadableMessage(results.map(\.unreadable).reduce(0, +))].compactMap { $0 }
+    var seenEvents = Set<String>()
+    let warning = calendarWarning(results.compactMap(\.problem), unreadable: results.map(\.unreadable).reduce(0, +))
     // Overlapping exports (two Moodle ranges, say) repeat the same events: keep one of each. Per site, since two
     // Canvas schools can both have an "event-assignment-12".
     // shortcut: submitted ticks are still keyed without the site; add it (with a move of old ticks) if two schools ever clash.
     let events = results.flatMap { r in r.events.map { (r.host, $0) } }
         .filter { seenEvents.insert("\($0.0)|\($0.1.id)").inserted }.map(\.1).sorted { $0.date < $1.date }
-    return (events, messages.isEmpty ? nil : messages.joined(separator: " "))
+    return (events, warning?.message, warning?.line ?? [])
+}
+
+/// Calendars with no saved copy come first (their deadlines are missing), then the oldest copy.
+func calendarWarning(_ problems: [LoadProblem], unreadable: Int) -> (message: String, line: [String])? {
+    var seen = Set<String>()
+    let problems = problems.sorted { ($0.savedAt ?? .distantPast) < ($1.savedAt ?? .distantPast) }.filter { seen.insert($0.message).inserted }
+    let unread = unreadableMessage(unreadable)
+    let parts = problems.map { ($0.short, $0.facts) }
+        + (unread.map { [($0, [String($0.dropLast()), "\(unreadable) item\(unreadable == 1 ? "" : "s") not read"])] } ?? [])
+    return parts.isEmpty ? nil : ((problems.map(\.message) + [unread].compactMap { $0 }).joined(separator: " "), warningLine(parts))
+}
+
+/// The widgets' one-line warning, longest first: they show the first that fits. `facts`: the key fact, then a shorter one.
+func warningLine(_ parts: [(full: String, facts: [String])]) -> [String] {
+    guard let first = parts.first, let fact = first.facts.first else { return [] }
+    return (parts.count == 1 ? [first.full] : [parts.compactMap(\.facts.first).joined(separator: ". ") + ".", "\(fact), +\(parts.count - 1) more"])
+        + first.facts
 }
 
 /// Said once for all calendars together, so a deadline that's missing because its date is broken doesn't go unnoticed.
@@ -240,16 +257,41 @@ func unreadableMessage(_ count: Int) -> String? {
     count == 0 ? nil : count == 1 ? "1 calendar item couldn't be read." : "\(count) calendar items couldn't be read."
 }
 
-private func loadCalendar(_ link: String, deadlinesOnly: Bool, maxAge: TimeInterval) async -> (events: [Deadline], unreadable: Int, message: String?) {
-    guard let url = feedURL(link) else { return ([], 0, "One calendar link isn't a web address (it should start with https://).") }
+private func loadCalendar(_ link: String, deadlinesOnly: Bool, maxAge: TimeInterval) async -> (events: [Deadline], unreadable: Int, problem: LoadProblem?) {
+    guard let url = feedURL(link) else {
+        return ([], 0, LoadProblem(text: "One calendar link isn't a web address (it should start with https://).", reason: "", source: "A link"))
+    }
     let site = CourseSite(url: url)
     // The count travels with the events: FeedCache takes a message to mean the whole download is unusable.
-    let r = await FeedCache.load(url, maxAge: maxAge, offline: "Couldn't reach \(site.rawValue).",
-                                 broken: "\(site.rawValue) didn't return a calendar. Copy the link again and paste it.") { data in
+    let r = await FeedCache.load(url, maxAge: maxAge,
+                                 offline: LoadProblem(text: "Couldn't reach \(site.rawValue).", reason: "Couldn't reach it.", source: site.rawValue),
+                                 broken: LoadProblem(text: "\(site.rawValue) didn't return a calendar. Copy the link again and paste it.",
+                                                     reason: "Its link didn't work.", source: site.rawValue)) { data in
         let p = parseDeadlines(data, deadlinesOnly: deadlinesOnly, now: Date.now, site: site)
         return ((p.events, p.unreadable), p.message)
     }
     return (r.0.0, r.0.1, r.1)
+}
+
+/// Why a download couldn't be used, and how old the saved copy shown instead is.
+struct LoadProblem {
+    var text: String           // in full: "Couldn't reach Moodle."
+    let reason: String         // the same for the widgets' one line, after the copy's age: "Couldn't reach it."
+    var source: String? = nil  // which calendar; nil for the internships list
+    var savedAt: Date? = nil   // nil = no saved copy
+
+    var message: String { savedAt.map { "Last updated \($0.formatted(.relative(presentation: .named))). \(text)" } ?? text }
+    var short: String { savedAt == nil ? text : "\(facts[0]). \(reason)" }
+    /// For `warningLine`: "Moodle updated 3 hr ago", then "Updated 3 hr ago".
+    var facts: [String] {
+        guard let savedAt else {
+            return [text.prefix { $0 != "." && $0 != "(" }.trimmingCharacters(in: .whitespaces)] + (source.map { ["\($0) didn't load"] } ?? [])
+        }
+        // "3 hr ago" in every region: some write "24 mins ago" or "24 min. ago", which is too wide for the small widget.
+        let style = Date.RelativeFormatStyle(presentation: .named, unitsStyle: .abbreviated, locale: Locale(identifier: "en_GB"))
+        let age = "pdated \(savedAt.formatted(style))"
+        return (source.map { ["\($0) u\(age)"] } ?? []) + ["U\(age)"]
+    }
 }
 
 /// The last good download of each link, kept in the shared store, so going offline (or a site having a bad day)
@@ -259,16 +301,16 @@ enum FeedCache {
     /// downloaded every calendar. Well under the widgets' own 30-minute refresh, which still downloads.
     static let widgetMaxAge: TimeInterval = 5 * 60
 
-    /// Downloads `url` and parses it; if that fails, parses the saved copy and says how old it is.
+    /// Downloads `url` and parses it; if that fails, parses the saved copy and says when it was saved.
     /// `parse` returns a message when the data is unusable, so a login page never replaces a good copy.
     static func load<T>(_ url: URL, maxAge: TimeInterval = 0, defaults: UserDefaults = SharedStore.defaults,
-                        offline: String, broken: String, parse: (Data) -> (T, String?)) async -> (T, String?) {
+                        offline: LoadProblem, broken: LoadProblem, parse: (Data) -> (T, String?)) async -> (T, LoadProblem?) {
         let saved = defaults.dictionary(forKey: key(url)).flatMap { d in
             (d["data"] as? Data).flatMap { data in (d["at"] as? Date).map { (data: data, at: $0) } }
         }
         if let saved, (0..<maxAge).contains(Date.now.timeIntervalSince(saved.at)) {
             let result = parse(saved.data)
-            if result.1 == nil { return result }
+            if result.1 == nil { return (result.0, nil) }
         }
         let fresh = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 15))
         var problem = offline
@@ -276,12 +318,13 @@ enum FeedCache {
             problem = broken
             if isOK(response) {
                 let result = parse(data)
-                guard let message = result.1 else { save(data, for: url, in: defaults); return result }
-                problem = message
+                guard let message = result.1 else { save(data, for: url, in: defaults); return (result.0, nil) }
+                problem.text = message
             }
         }
         guard let saved else { return (parse(Data()).0, problem) }
-        return (parse(saved.data).0, "Last updated \(saved.at.formatted(.relative(presentation: .named))). \(problem)")
+        problem.savedAt = saved.at
+        return (parse(saved.data).0, problem)
     }
 
     private static func save(_ data: Data, for url: URL, in defaults: UserDefaults) {
@@ -425,16 +468,19 @@ struct Lenient<T: Decodable>: Decodable {
 
 // MARK: - Fetching
 
-func loadOpenings(urlString: String?, keyword: String?, maxAge: TimeInterval = 0) async -> (openings: [Opening], message: String?) {
+func loadOpenings(urlString: String?, keyword: String?, maxAge: TimeInterval = 0) async -> (openings: [Opening], message: String?, line: [String]) {
     guard let url = feedURL(urlString) else {
-        return ([], noFeedMessage)
+        return ([], noFeedMessage, [])
     }
-    let r = await FeedCache.load(url, maxAge: maxAge, offline: "Couldn't reach the internships list.",
-                                 broken: "The internships list link didn't work. Copy the link again and paste it in Settings.") { data in
+    let r = await FeedCache.load(url, maxAge: maxAge,
+                                 offline: LoadProblem(text: "Couldn't reach the internships list.", reason: "Couldn't reach the list."),
+                                 broken: LoadProblem(text: "The internships list link didn't work. Copy the link again and paste it in Settings.",
+                                                     reason: "The list's link didn't work.")) { data in
         let p = parseOpenings(data, keyword: keyword, now: Date.now)
-        return ((p.openings, staleMessage(updated: feedUpdated(data), now: Date.now)), p.message)
+        return ((p.openings, feedUpdated(data)), p.message)
     }
-    return (r.0.0, r.1 ?? r.0.1)   // a failed download already says how old the saved copy is
+    let warning = openingsWarning(updated: r.0.1, problem: r.1, now: Date.now)
+    return (r.0.0, warning?.message, warning?.line ?? [])
 }
 
 /// When the feed script last ran, which it writes on the first role as "feed_updated". nil for a list made by hand
@@ -445,10 +491,16 @@ func feedUpdated(_ data: Data) -> Date? {
     return first?.feed_updated.flatMap { try? Date($0, strategy: .iso8601) }
 }
 
-/// A warning once the list is 2 days old (the script runs every 6 hours). None when its age isn't known.
-func staleMessage(updated: Date?, now: Date) -> String? {
-    guard let updated, now.timeIntervalSince(updated) >= 2 * 86400 else { return nil }
-    return "Not updated since \(dateText(updated, now: now)). New roles may be missing."
+/// A failed download, or a list that is 2 days old (the script runs every 6 hours; no warning when its age isn't known).
+/// With both, it gives the list's own age, the older of the two, and still says why the download failed.
+func openingsWarning(updated: Date?, problem: LoadProblem?, now: Date) -> (message: String, line: [String])? {
+    guard let updated, now.timeIntervalSince(updated) >= 2 * 86400 else {
+        return problem.map { ($0.message, warningLine([($0.short, $0.facts)])) }
+    }
+    let day = dateText(updated, now: now), missing = "New roles may be missing."
+    let noYear = updated.formatted(.dateTime.day().month(.abbreviated))   // "22 Dec 2026", in January, is too wide for Small
+    return ("Not updated since \(day). \(problem?.text ?? missing)",
+            warningLine([("Updated \(day). \(problem?.reason ?? missing)", ["Updated \(day)", "Updated \(noYear)"])]))
 }
 
 /// Everything after the download: also used by the debug test gallery.
@@ -734,11 +786,13 @@ func dateText(_ date: Date, weekday: Bool = false, time: Bool = false, now: Date
 }
 
 /// Colour for a date: red when urgent (under 72 hours, the same rule as the Urgent badge) or past, orange within a
-/// week, otherwise teal. Orange and teal are darker in light mode, so small dates stay readable.
+/// week, otherwise teal. All are darker in light mode, so small dates stay readable (4.5:1 on a widget's background).
 func dateColor(_ date: Date, now: Date, dateOnly: Bool = false) -> Color {
-    if date < now || isUrgent(date, now: now, dateOnly: dateOnly) { return .red }
+    if date < now || isUrgent(date, now: now, dateOnly: dateOnly) { return urgentColor }
     return daysUntil(date, now: now) <= 6 ? weekColor : laterColor
 }
 /// Made once, not per row and redraw. `weekColor` is also the "Roles closing this week" card's.
 let weekColor = Color(light: 0xC2410C, dark: 0xFF9F0A)
+/// The system red is only 3.2:1 on a light widget and 4.2:1 on a dark one.
+private let urgentColor = Color(light: 0xC8102E, dark: 0xFF6961)
 private let laterColor = Color(light: 0x0F766E, dark: 0x40C8E0)

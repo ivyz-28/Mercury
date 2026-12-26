@@ -55,6 +55,9 @@ func scrollOffset(kind: String, count: Int, limit: Int, override: Int? = nil) ->
     return min(max(0, stored) / limit, lastPage) * limit
 }
 
+/// Where the single arrow goes: the next page, or from the last page back to the first.
+func nextPage(offset: Int, count: Int, limit: Int) -> Int { offset + limit >= count ? 0 : offset + limit }
+
 /// Up / down buttons that move one page at a time. They sit in the widget's header row.
 struct ScrollButtons: View {
     let kind: String
@@ -62,17 +65,25 @@ struct ScrollButtons: View {
     let count: Int
     let limit: Int
     var size: CGFloat = 26
+    var single = false   // one arrow that goes round, where two don't fit
 
     var body: some View {
         HStack(spacing: 6) {
-            Button(intent: ScrollListIntent(kind: kind, offset: max(0, offset - limit))) {
-                arrow("chevron.up", label: "Scroll up")
+            if single {
+                let next = nextPage(offset: offset, count: count, limit: limit)
+                Button(intent: ScrollListIntent(kind: kind, offset: next)) {
+                    next == 0 ? arrow("arrow.up.to.line", label: "Back to first page") : arrow("chevron.down", label: "Next page")
+                }
+            } else {
+                Button(intent: ScrollListIntent(kind: kind, offset: max(0, offset - limit))) {
+                    arrow("chevron.up", label: "Scroll up")
+                }
+                .disabled(offset == 0)
+                Button(intent: ScrollListIntent(kind: kind, offset: offset + limit)) {
+                    arrow("chevron.down", label: "Scroll down")
+                }
+                .disabled(offset + limit >= count)
             }
-            .disabled(offset == 0)
-            Button(intent: ScrollListIntent(kind: kind, offset: offset + limit)) {
-                arrow("chevron.down", label: "Scroll down")
-            }
-            .disabled(offset + limit >= count)
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -87,6 +98,45 @@ struct ScrollButtons: View {
             .frame(width: size, height: size)
             .background(Circle().fill(.quaternary))
             .contentShape(Circle())
+    }
+}
+
+/// "3–4 of 34": the rows shown now and how many there are.
+struct PageCounter: View {
+    let offset: Int
+    let count: Int
+    let limit: Int
+
+    var body: some View {
+        let last = min(offset + limit, count), one = last == offset + 1
+        Text("\(one ? "" : "\(offset + 1)–")\(last) of \(count)")
+            .font(WidgetStyle.small)
+            .foregroundStyle(.secondary)
+            .fixedSize()
+            .accessibilityLabel("Showing \(one ? "" : "\(offset + 1) to ")\(last) of \(count) roles")
+    }
+}
+
+// MARK: - Warning
+
+/// Why the list below may be out of date, in one line: the key fact first, and as much more as fits.
+/// VoiceOver reads the whole message.
+struct WarningLine: View {
+    let message: String
+    let line: [String]   // see `warningLine`
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "exclamationmark.triangle")
+            ViewThatFits(in: .horizontal) {
+                let texts = line.isEmpty ? [message] : line
+                ForEach(texts.indices, id: \.self) { Text(texts[$0]).lineLimit(1) }
+            }
+        }
+        .font(WidgetStyle.small)
+        .foregroundStyle(.secondary)   // not orange: that means "closes this week"
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(message)
     }
 }
 
@@ -123,7 +173,7 @@ func currentOpeningFilter(_ widget: String) -> ItemKind? {
 struct FilterButton: View {
     let current: ItemKind?
     let widget: String
-    var compact = false   // small widget: short names so the capsule never truncates
+    var compact = false   // small widget: short names and no dot, so the header fits
 
     var body: some View {
         let filters = ItemKind.openingFilters
@@ -131,7 +181,7 @@ struct FilterButton: View {
         let name = compact ? (current?.shortName ?? "All") : (current?.rawValue ?? "All roles")
         Button(intent: OpeningFilterIntent(filter: next?.rawValue ?? "", widget: widget)) {
             HStack(spacing: 4) {
-                if let current { Circle().fill(current.color).frame(width: 7, height: 7) }
+                if !compact, let current { Circle().fill(current.color).frame(width: 7, height: 7) }
                 Text(name)
                 if !compact { Image(systemName: "chevron.right").foregroundStyle(.secondary) }
             }
@@ -198,8 +248,8 @@ struct StarredToggle: View {
 /// How many rows fit in the widget's real height, so lists never overflow the top or leave an empty band.
 /// Heights as drawn: header and its gap 31 pt (34 on Large), rows 32 pt (2 lines) or 48 (3 lines), 6 pt apart.
 /// Don't round them up: with macOS's 18 pt margins, two rows and a warning fit the medium widget with 2 pt to spare.
-/// Small uses 3-line rows if two of them fit. A warning costs one line (15 + 6 pt), not a whole row; it wraps to a
-/// second line only into space the rows leave over. Pages step by `limit` too, so it must not depend on the rows' content.
+/// Small uses 3-line rows if two of them fit. A warning costs one line (15 + 6 pt), not a whole row.
+/// Pages step by `limit` too, so it must not depend on the rows' content.
 func rowFit(height: CGFloat, family: WidgetFamily, warning: Bool) -> (limit: Int, threeLine: Bool) {
     let small = family == .systemSmall
     let available = height - (family == .systemLarge ? 34 : 31) - (warning ? 21 : 0)
@@ -219,6 +269,7 @@ struct DeadlinesEntry: TimelineEntry {
     let date: Date
     let events: [Deadline]
     let message: String?
+    var line: [String] = []   // the message for one line: see `warningLine`
 }
 
 struct DeadlinesView: View {
@@ -229,7 +280,7 @@ struct DeadlinesView: View {
 
     private var family: WidgetFamily { familyOverride ?? envFamily }
     private var small: Bool { family == .systemSmall }
-    private let roles = RoleStore()   // submitted assignments drop off the widget
+    var roles = RoleStore()   // submitted assignments drop off the widget; tests pass an empty one
     private var upcoming: [Deadline] { entry.events.filter { $0.date > entry.date && !roles.submitted.contains($0.id) } }
 
     var body: some View {
@@ -258,7 +309,11 @@ struct DeadlinesView: View {
             .padding(.bottom, 2)
             // One bad link shouldn't hide the deadlines the other links did load: show its message above them.
             if let message = entry.message {
-                Text(message).font(WidgetStyle.message).foregroundStyle(.secondary).lineLimit(upcoming.isEmpty ? nil : 2).layoutPriority(1)
+                if upcoming.isEmpty {
+                    Text(message).font(WidgetStyle.message).foregroundStyle(.secondary).layoutPriority(1)
+                } else {
+                    WarningLine(message: message, line: entry.line)
+                }
             } else if upcoming.isEmpty {
                 Text("Nothing due").font(WidgetStyle.rowTitle).foregroundStyle(.secondary)
             }
@@ -311,6 +366,7 @@ struct OpeningsEntry: TimelineEntry {
     let date: Date
     let openings: [Opening]
     let message: String?
+    var line: [String] = []   // the message for one line: see `warningLine`
     var keyword: String? = nil   // the widget's own filter, for starred roles that have left the list
 }
 
@@ -366,7 +422,7 @@ struct OpeningsView: View {
     }
 
     private func content(limit: Int, threeLine: Bool) -> some View {
-        let shown = self.shown   // filtered and sorted once per draw, not at each of its five uses below
+        let shown = self.shown   // filtered and sorted once per draw, not at each of its uses below
         let offset = scrollOffset(kind: stateKey, count: shown.count, limit: limit,
                                   override: pageOverride.map { $0 * limit })
         return VStack(alignment: .leading, spacing: 6) {
@@ -374,19 +430,14 @@ struct OpeningsView: View {
                 Label("Openings", systemImage: "briefcase.fill").font(WidgetStyle.header)
                 Text(message).font(WidgetStyle.message).foregroundStyle(.secondary)
             } else {
-                HStack(spacing: small ? 4 : 6) {
-                    FilterButton(current: filter, widget: stateKey, compact: small)
-                    Spacer(minLength: small ? 0 : 4)
-                    if shown.count > limit {
-                        ScrollButtons(kind: stateKey, offset: offset, count: shown.count, limit: limit,
-                                      size: headerButtonSize(family))
-                    }
-                    StarredToggle(starredOnly: starredOnly, widget: stateKey, size: headerButtonSize(family))
+                ViewThatFits(in: .horizontal) {
+                    if !small && !shown.isEmpty { header(offset: offset, count: shown.count, limit: limit, counter: true) }
+                    header(offset: offset, count: shown.count, limit: limit, counter: false)
                 }
                 .padding(.bottom, 2)
                 // Offline: the saved copy is listed below, with how old it is.
                 if let message = entry.message {
-                    Text(message).font(WidgetStyle.small).foregroundStyle(.secondary).lineLimit(2).layoutPriority(1)
+                    WarningLine(message: message, line: entry.line)
                 }
                 if shown.isEmpty {
                     Text(starredOnly ? "No starred roles\(filter.map { " in \($0.rawValue)" } ?? "")"
@@ -408,6 +459,28 @@ struct OpeningsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    private func header(offset: Int, count: Int, limit: Int, counter: Bool) -> some View {
+        HStack(spacing: small ? 4 : 6) {
+            FilterButton(current: filter, widget: stateKey, compact: small)
+                .frame(maxWidth: small ? .infinity : nil, alignment: .leading)   // no Spacer: its gap would leave "Hardware" no room to spare
+            if !small { Spacer(minLength: 4) }
+            if counter { PageCounter(offset: offset, count: count, limit: limit) }
+            if count > limit {
+                ScrollButtons(kind: stateKey, offset: offset, count: count, limit: limit,
+                              size: headerButtonSize(family), single: small)
+            }
+            StarredToggle(starredOnly: starredOnly, widget: stateKey, size: headerButtonSize(family))
+        }
+    }
+
+    /// Right-hand end of a row's first line: the type or, when the filter already says that, the posting date
+    /// (unless the second line has it).
+    private func tag(_ o: Opening) -> String? {
+        if filter == nil { return o.kind.rawValue }
+        guard o.closes != nil else { return nil }
+        return o.postedDay(today: Calendar.current.startOfDay(for: entry.date)).map { "Posted " + dateText($0, now: entry.date) }
+    }
+
     // Colour key: side bar + tag = type of role, date colour = how soon it closes.
     private func row(_ o: Opening, threeLine: Bool) -> some View {
         HStack(alignment: .top, spacing: 7) {
@@ -425,8 +498,8 @@ struct OpeningsView: View {
                             .accessibilityLabel(place)
                     }
                     if !small {
-                        Spacer(minLength: 4)
-                        Text(o.kind.rawValue).foregroundStyle(.secondary).fixedSize()   // never squeezed by a long firm name; the bar carries the colour; pale type colours were unreadable as text
+                        Spacer(minLength: 4)   // also without a tag: it keeps the whole row clickable
+                        if let tag = tag(o) { Text(tag).foregroundStyle(.secondary).fixedSize() }   // never squeezed by a long firm name; the bar carries the colour; pale type colours were unreadable as text
                     }
                 }
                 if threeLine {

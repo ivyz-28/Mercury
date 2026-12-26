@@ -135,7 +135,7 @@ final class FeedTests: XCTestCase {
     /// Only the script's own run time counts: no stamp, or a fresh run that found nothing new, gives no warning.
     func testStaleListWarning() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        func warning(_ json: String) -> String? { staleMessage(updated: feedUpdated(Data(json.utf8)), now: now) }
+        func warning(_ json: String) -> String? { openingsWarning(updated: feedUpdated(Data(json.utf8)), problem: nil, now: now)?.message }
         func feed(hoursAgo: Double) -> String {
             let at = now.addingTimeInterval(-hoursAgo * 3600).formatted(.iso8601)
             return #"[{"firm":"A","role":"R","posted":"2020-01-01","feed_updated":"\#(at)"},{"firm":"B","role":"R"}]"#
@@ -149,6 +149,68 @@ final class FeedTests: XCTestCase {
         XCTAssertNil(warning("<html>"))
         // The extra key changes nothing about the roles themselves.
         XCTAssertEqual(parseOpenings(Data(feed(hoursAgo: 1).utf8), keyword: nil, now: now).openings.map(\.firm), ["A", "B"])
+    }
+
+    /// A failed download used to hide that the list itself was days old. The older fact shows, and the reason stays.
+    func testAFailedDownloadStillSaysTheListIsOld() throws {
+        let now = Date.now, day = dateText(now.addingTimeInterval(-4 * 86400), now: now)
+        let short = "Updated " + now.addingTimeInterval(-4 * 86400).formatted(.dateTime.day().month(.abbreviated))
+        let broken = LoadProblem(text: "The link didn't work. Copy it again.", reason: "The list's link didn't work.", savedAt: now.addingTimeInterval(-3 * 3600))
+        let old = try XCTUnwrap(openingsWarning(updated: now.addingTimeInterval(-4 * 86400), problem: broken, now: now))
+        XCTAssertEqual(old.message, "Not updated since \(day). The link didn't work. Copy it again.")
+        XCTAssertEqual(old.line, ["Updated \(day). The list's link didn't work.", "Updated \(day)", short])
+        let stale = try XCTUnwrap(openingsWarning(updated: now.addingTimeInterval(-4 * 86400), problem: nil, now: now))
+        XCTAssertEqual(stale.line, ["Updated \(day). New roles may be missing.", "Updated \(day)", short])
+        for updated in [nil, now.addingTimeInterval(-3600)] {   // no stamp, or a fresh list: the saved copy's age
+            let w = try XCTUnwrap(openingsWarning(updated: updated, problem: broken, now: now))
+            XCTAssertEqual(w.message, broken.message)
+            XCTAssertEqual(w.line.count, 2)
+            XCTAssertEqual(w.line[0], w.line[1] + ". The list's link didn't work.")
+            XCTAssertEqual(w.line[1], "Updated 3 hr ago")
+        }
+        XCTAssertNil(openingsWarning(updated: now, problem: nil, now: now))
+    }
+
+    func testCalendarWarnings() throws {
+        func problem(_ site: String, hoursAgo: Double?) -> LoadProblem {
+            LoadProblem(text: "Couldn't reach \(site).", reason: "Couldn't reach it.", source: site, savedAt: hoursAgo.map { Date.now.addingTimeInterval(-$0 * 3600) })
+        }
+        XCTAssertNil(calendarWarning([], unreadable: 0))
+        let one = try XCTUnwrap(calendarWarning([problem("Moodle", hoursAgo: 3)], unreadable: 0))
+        XCTAssertEqual(one.message, problem("Moodle", hoursAgo: 3).message)
+        XCTAssertEqual(one.line, ["Moodle updated 3 hr ago. Couldn't reach it.", "Moodle updated 3 hr ago", "Updated 3 hr ago"])
+
+        let unread = try XCTUnwrap(calendarWarning([], unreadable: 3))
+        XCTAssertEqual(unread.message, "3 calendar items couldn't be read.")
+        XCTAssertEqual(unread.line, ["3 calendar items couldn't be read.", "3 calendar items couldn't be read", "3 items not read"])
+        XCTAssertEqual(calendarWarning([], unreadable: 1)?.line.last, "1 item not read")
+
+        // Whatever order they load in: the calendar with nothing to show first, then the oldest copy; repeats once.
+        let all = [problem("Moodle", hoursAgo: 3), problem("Canvas", hoursAgo: nil), problem("Moodle", hoursAgo: 50), problem("Canvas", hoursAgo: nil)]
+        for problems in [all, all.reversed()] {
+            let w = try XCTUnwrap(calendarWarning(problems, unreadable: 2))
+            XCTAssertTrue(w.message.hasPrefix("Couldn't reach Canvas. Last updated 2 days ago. Couldn't reach Moodle. Last updated 3"), w.message)
+            XCTAssertTrue(w.message.hasSuffix("2 calendar items couldn't be read."))
+            XCTAssertEqual(w.line[0], "Couldn't reach Canvas. Moodle updated 2 days ago. Moodle updated 3 hr ago. 2 calendar items couldn't be read.")
+            XCTAssertEqual(Array(w.line.dropFirst()), ["Couldn't reach Canvas, +3 more", "Couldn't reach Canvas", "Canvas didn't load"])
+        }
+    }
+
+    func testDateColoursReadOnAWidget() {
+        // The widgets' background as measured: .fill.tertiary over white, and over the dark window colour.
+        for (name, back) in [(NSAppearance.Name.aqua, 0xF3F3F3), (.darkAqua, 0x292929)] as [(NSAppearance.Name, UInt32)] {
+            NSAppearance(named: name)!.performAsCurrentDrawingAppearance {
+                func light(_ color: Color) -> Double {
+                    let c = NSColor(color).usingColorSpace(.sRGB)!
+                    func f(_ v: CGFloat) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+                    return 0.2126 * f(c.redComponent) + 0.7152 * f(c.greenComponent) + 0.0722 * f(c.blueComponent) + 0.05
+                }
+                for days in [1.0, 5, 20] {
+                    let (a, b) = (light(dateColor(.now.addingTimeInterval(days * 86400), now: .now)), light(Color(hex: back)))
+                    XCTAssertGreaterThanOrEqual(max(a, b) / min(a, b), 4.5, "\(name.rawValue) \(days)")
+                }
+            }
+        }
     }
 
     func testAllBadEntriesGiveAMessage() {
@@ -230,9 +292,11 @@ final class FeedCacheTests: XCTestCase {
         URLProtocol.unregisterClass(StubServer.self)
     }
 
-    private func load(maxAge: TimeInterval) async -> (String, String?) {
+    private func load(maxAge: TimeInterval) async -> (String, LoadProblem?) {
         await FeedCache.load(URL(string: "https://calendar.test/a.ics")!, maxAge: maxAge, defaults: defaults,
-                             offline: "Offline.", broken: "Broken.") { (String(decoding: $0, as: UTF8.self), $0.isEmpty ? "Empty." : nil) }
+                             offline: LoadProblem(text: "Offline.", reason: ""), broken: LoadProblem(text: "Broken.", reason: "")) {
+            (String(decoding: $0, as: UTF8.self), $0.isEmpty ? "Empty." : nil)
+        }
     }
 
     /// Widget button taps reuse a recent copy; the app's Refresh (maxAge 0) always downloads.
@@ -249,7 +313,7 @@ final class FeedCacheTests: XCTestCase {
         XCTAssertEqual(fresh.0, "two")
     }
 
-    func testAnOldCopyIsDownloadedAgainAndStillCoversAnOutage() async {
+    func testAnOldCopyIsDownloadedAgainAndStillCoversAnOutage() async throws {
         _ = await load(maxAge: 300)
         let key = defaults.dictionaryRepresentation().keys.first { $0.hasPrefix("cache.") }!
         defaults.set(["data": Data("one".utf8), "at": Date.now.addingTimeInterval(-301)], forKey: key)
@@ -259,7 +323,9 @@ final class FeedCacheTests: XCTestCase {
         StubServer.online = false
         let offline = await load(maxAge: 0)
         XCTAssertEqual(offline.0, "two")
-        XCTAssertTrue(offline.1?.hasSuffix("Offline.") == true)
+        XCTAssertTrue(offline.1?.message.hasPrefix("Last updated ") == true)
+        XCTAssertTrue(offline.1?.message.hasSuffix(". Offline.") == true)
+        XCTAssertLessThan(abs(try XCTUnwrap(offline.1?.savedAt).timeIntervalSinceNow), 60)
     }
 }
 
@@ -322,24 +388,85 @@ final class WidgetPagingTests: XCTestCase {
         XCTAssertEqual(rowFit(height: 40, family: .systemMedium, warning: true).limit, 1)   // never 0: pages divide by it
     }
 
-    /// Draws the medium widget as macOS does (344 × 164 pt, 18 pt margins) and counts the rows' coloured bars.
-    @MainActor func testOfflineMediumWidgetDrawsTwoWholeRows() throws {
+    private static let everyKind = Set(ItemKind.roleKinds)
+
+    /// Where the rows' coloured bars are when the widget is drawn as macOS does (164 pt tall, 18 pt margins).
+    @MainActor private func bars<V: View>(_ view: V, width: CGFloat) throws -> [Range<Int>] {
+        let widget = view.padding(18).frame(width: width, height: 164).background(.black)
+        let image = NSBitmapImageRep(cgImage: try XCTUnwrap(ImageRenderer(content: widget).cgImage))   // 1 pixel per point
+        let coloured = (50..<164).filter { (image.colorAt(x: 19, y: $0)?.saturationComponent ?? 0) > 0.4 }   // below the header
+        return coloured.filter { !coloured.contains($0 - 1) }.map { top in top..<(top...164).first { !coloured.contains($0) }! }
+    }
+
+    /// Two whole rows on Small and Medium, in both widgets, with no warning, a short one, and one far too long.
+    @MainActor func testSmallAndMediumDrawTwoWholeRows() throws {
         let now = Date.now
         let openings = ["Jane Street", "Firm B", "Firm C", "Firm D"].map {
             Opening(firm: $0, role: "FTTP", type: "Spring week", closes: now.addingTimeInterval(16 * 86400), posted: now, location: "London, UK")
         }
+        let deadlines = (1...4).map { Deadline(id: "\($0)", title: "Sheet \($0) is due", course: "Course", date: now.addingTimeInterval(Double($0) * 86400)) }
         let roles = RoleStore(defaults: try freshDefaults())
-        for age in ["5 minutes ago", "59 minutes ago", "23 hours ago", "yesterday"] {
-            let entry = OpeningsEntry(date: now, openings: openings, message: "Last updated \(age). Couldn't reach the internships list.")
-            let widget = OpeningsView(interestsOverride: Set(ItemKind.allCases), entry: entry, familyOverride: .systemMedium, pageOverride: 0,
-                                      filterOverride: .some(nil), starredOnlyOverride: false, roles: roles)
-                .padding(18).frame(width: 344, height: 164).background(.black)
-            let image = NSBitmapImageRep(cgImage: try XCTUnwrap(ImageRenderer(content: widget).cgImage))   // 1 pixel per point
-            let coloured = (0..<164).filter { (image.colorAt(x: 19, y: $0)?.saturationComponent ?? 0) > 0.5 }
-            let tops = coloured.filter { !coloured.contains($0 - 1) }
-            XCTAssertEqual(tops.count, 2, age)
-            XCTAssertGreaterThanOrEqual(coloured.count, 62, age)              // two whole 32 pt bars, less their round ends
-            XCTAssertLessThanOrEqual(try XCTUnwrap(coloured.last), 146, age)   // inside the bottom margin
+        let long = String(repeating: "A very long warning ", count: 9)
+        for (message, line) in [(nil, []), ("Last updated 3 hours ago.", ["Updated 3 hr ago. Couldn't reach the list.", "Updated 3 hr ago"]), (long, [long]), (long, [])] as [(String?, [String])] {
+            for (family, width) in [(WidgetFamily.systemSmall, 164.0), (.systemMedium, 344)] {
+                for filter in [nil, ItemKind.spring] {
+                    let widget = OpeningsView(interestsOverride: Self.everyKind, entry: OpeningsEntry(date: now, openings: openings, message: message, line: line),
+                                              familyOverride: family, pageOverride: 0, filterOverride: .some(filter), starredOnlyOverride: false, roles: roles)
+                    try check(try bars(widget, width: width), "openings \(family) \(line)")
+                }
+                let widget = DeadlinesView(entry: DeadlinesEntry(date: now, events: deadlines, message: message, line: line),
+                                           familyOverride: family, pageOverride: 0, roles: roles)
+                try check(try bars(widget, width: width), "deadlines \(family) \(line)")
+            }
+        }
+        func check(_ bars: [Range<Int>], _ name: String) throws {
+            XCTAssertEqual(bars.count, 2, name)
+            for bar in bars { XCTAssertGreaterThanOrEqual(bar.count, 30, name) }     // a whole 32 pt bar, less its round ends
+            XCTAssertLessThanOrEqual(try XCTUnwrap(bars.last).upperBound, 147, name)   // inside the bottom margin
+        }
+    }
+
+    /// Whatever the warning, its shortest form fits Small's 128 pt, and it stays one 15 pt line.
+    @MainActor func testWarningsFitTheSmallWidget() throws {
+        var lines = [try XCTUnwrap(openingsWarning(updated: Date.now.addingTimeInterval(-400 * 86400), problem: nil, now: .now)).line,
+                     try XCTUnwrap(calendarWarning([], unreadable: 88)).line]
+        for source in ["Moodle", "Canvas", "A link"] {
+            for age in [nil, 1, 59, 59 * 60, 23 * 3600, 30 * 3600, 6 * 86400, 27 * 86400, 330 * 86400, 900 * 86400] as [Double?] {
+                let problem = LoadProblem(text: "Couldn't reach \(source).", reason: "Couldn't reach it.", source: source,
+                                          savedAt: age.map { Date.now.addingTimeInterval(-$0) })
+                lines.append(try XCTUnwrap(calendarWarning([problem], unreadable: 0)).line)
+            }
+        }
+        for line in lines {
+            let size = NSHostingView(rootView: WarningLine(message: "", line: [line.last!])).fittingSize
+            XCTAssertLessThanOrEqual(size.width, 128, line.last!)
+            XCTAssertLessThanOrEqual(size.height, 15, line.last!)
+        }
+    }
+
+    /// The single arrow on Small: every row once, then the first page again. One page has nowhere to go.
+    func testTheSingleArrowGoesRound() {
+        for limit in 1...3 {
+            for count in 1...8 {
+                var seen: [Int] = [], offset = 0
+                repeat {
+                    seen += (0..<count).dropFirst(offset).prefix(limit)
+                    offset = scrollOffset(kind: "t", count: count, limit: limit, override: nextPage(offset: offset, count: count, limit: limit))
+                } while offset != 0 && seen.count <= count
+                XCTAssertEqual(seen, Array(0..<count), "\(count) rows, \(limit) a page")
+            }
+        }
+    }
+
+    /// Every type's name fits beside the arrow and the star in Small's 128 pt.
+    @MainActor func testSmallHeaderFits() {
+        for kind in [nil] + ItemKind.roleKinds.map(Optional.some) {
+            let header = HStack(spacing: 4) {
+                FilterButton(current: kind, widget: "t", compact: true)
+                ScrollButtons(kind: "t", offset: 0, count: 9, limit: 2, size: 22, single: true)
+                StarredToggle(starredOnly: false, widget: "t", size: 22)
+            }
+            XCTAssertLessThanOrEqual(NSHostingView(rootView: header).fittingSize.width, 126, kind?.rawValue ?? "All")
         }
     }
 

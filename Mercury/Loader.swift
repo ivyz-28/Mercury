@@ -121,8 +121,8 @@ final class Loader {
         let feed = SharedStore.defaults.string(forKey: SharedStore.feedKey) ?? ""
         // The company lists load alongside the feeds, so they never hold up the deadlines.
         async let prep: Void = OALinks.refreshIfStale()
-        let d: (events: [Deadline], message: String?)
-        let o: (openings: [Opening], message: String?)
+        let d: (events: [Deadline], message: String?, line: [String])
+        let o: (openings: [Opening], message: String?, line: [String])
         var moodleMissing = calendarLinks(calendars).isEmpty, feedMissing = feed.isEmpty
         #if DEBUG
         let testData = useTestData

@@ -31,7 +31,7 @@ struct Provider: AppIntentTimelineProvider {
         if context.isPreview { return placeholder(in: context) }
         let r = await loadDeadlines(urlString: SharedStore.link(configuration.calendarURL, or: SharedStore.calendarKey),
                                     deadlinesOnly: configuration.deadlinesOnly, maxAge: FeedCache.widgetMaxAge)
-        return DeadlinesEntry(date: Date.now, events: r.events, message: r.message)
+        return DeadlinesEntry(date: Date.now, events: r.events, message: r.message, line: r.line)
     }
 
     func timeline(for configuration: MoodleConfigIntent, in context: Context) async -> Timeline<DeadlinesEntry> {
@@ -39,7 +39,7 @@ struct Provider: AppIntentTimelineProvider {
                                     deadlinesOnly: configuration.deadlinesOnly, maxAge: FeedCache.widgetMaxAge)
         // One entry now, plus one at each upcoming deadline, so passed items drop off without a refetch.
         let dates = [Date.now] + r.events.prefix(8).map(\.date)
-        let entries = dates.map { DeadlinesEntry(date: $0, events: r.events, message: r.message) }
+        let entries = dates.map { DeadlinesEntry(date: $0, events: r.events, message: r.message, line: r.line) }
         // Every 30 minutes, also after an error: retrying every 10 used up WidgetKit's daily refresh allowance.
         return Timeline(entries: entries, policy: .after(Date.now.addingTimeInterval(30 * 60)))
     }
