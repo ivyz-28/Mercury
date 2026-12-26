@@ -292,8 +292,8 @@ struct WidgetGallery: View {
                     }
                     let listWarning = openingsWarning(updated: nil, problem: LoadProblem(text: "Couldn't reach the internships list.", reason: "Couldn't reach the list.",
                                                                                          savedAt: .now.addingTimeInterval(-3 * 3600)), now: .now)
-                    caseRow("O5 offline (one-line warning above the rows; Small: only how old the list is)") {
-                        OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: OpeningsEntry(date: .now, openings: mixed.openings, message: listWarning?.message, line: listWarning?.line ?? []),
+                    caseRow("O22 offline (one-line warning above the rows; Small: only how old the list is, and rows that start \"By\" and the date, with no city)") {
+                        OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: OpeningsEntry(date: .now, openings: dated.openings, message: listWarning?.message, line: listWarning?.line ?? []),
                                      familyOverride: $0, filterOverride: .some(nil))
                     }
                     caseRow("O5 Star on (shows only roles starred in the app; else 'No starred roles')") {
