@@ -576,7 +576,7 @@ enum ItemKind: String, CaseIterable, Identifiable {
     var color: Color {
         switch self {
         case .moodle:      Color(light: 0x5856D6, dark: 0x8E8CF0)   // indigo, lighter in dark mode; not red: red means Urgent
-        case .canvas:      .brown
+        case .canvas:      Color(light: 0x7A5230, dark: 0xB78A66)   // the system brown in dark mode, darker in light mode
         case .spring:      .purple
         case .quant:       .green
         case .software:    .blue
@@ -808,8 +808,8 @@ func dateColor(_ date: Date, now: Date, dateOnly: Bool = false) -> Color {
     if date < now || isUrgent(date, now: now, dateOnly: dateOnly) { return urgentColor }
     return daysUntil(date, now: now) <= 6 ? weekColor : laterColor
 }
-/// Made once, not per row and redraw. `weekColor` is also the "Roles closing this week" card's.
+/// Made once, not per row and redraw. `weekColor` is also the "Roles closing this week" card's and the app's warnings'.
 let weekColor = Color(light: 0xC2410C, dark: 0xFF9F0A)
-/// The system red is only 3.2:1 on a light widget and 4.2:1 on a dark one.
-private let urgentColor = Color(light: 0xC8102E, dark: 0xFF6961)
+/// Also the "Urgent" heading's. The system red is only 3.2:1 on a light widget and 4.2:1 on a dark one.
+let urgentColor = Color(light: 0xC8102E, dark: 0xFF6961)
 private let laterColor = Color(light: 0x0F766E, dark: 0x40C8E0)

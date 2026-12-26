@@ -113,7 +113,7 @@ struct SettingsView: View {
                 } header: { Text("Notifications") } footer: {
                     if notificationsBlocked && (reminderLead > 0 || tellNewRoles) {
                         Text("Notifications are turned off for Mercury, so none will show. Turn them on in "
-                             + "System Settings → Notifications → Mercury.").foregroundStyle(.orange)
+                             + "System Settings → Notifications → Mercury.").foregroundStyle(weekColor)
                     } else {
                         Text("A notification before each Moodle or Canvas deadline you haven't ticked as submitted, and before "
                              + "each interview and online test you've added under Applied. New roles come together in one "
@@ -281,9 +281,9 @@ struct LoginItemSection: View {
             }
         } header: { Text("Menu bar") } footer: {
             if status == .requiresApproval {
-                Text("macOS is blocking this. Turn Mercury on in System Settings → General → Login Items.").foregroundStyle(.orange)
+                Text("macOS is blocking this. Turn Mercury on in System Settings → General → Login Items.").foregroundStyle(weekColor)
             } else if let problem {
-                Text("macOS didn't change this: \(problem)").foregroundStyle(.orange)
+                Text("macOS didn't change this: \(problem)").foregroundStyle(weekColor)
             } else {
                 Text("Close the window and Mercury stays in the menu bar, checking your calendars every 30 minutes so new "
                      + "deadlines get reminders too. If you quit it, only the reminders already set will show. "

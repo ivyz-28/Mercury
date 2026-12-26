@@ -197,19 +197,28 @@ final class FeedTests: XCTestCase {
     }
 
     func testDateColoursReadOnAWidget() {
-        // The widgets' background as measured: .fill.tertiary over white, and over the dark window colour.
-        for (name, back) in [(NSAppearance.Name.aqua, 0xF3F3F3), (.darkAqua, 0x292929)] as [(NSAppearance.Name, UInt32)] {
+        // The widgets' background as measured: .fill.tertiary over white, and over the dark window colour. Then the
+        // app's, behind its list and the notes in Settings.
+        for (name, back) in [(.aqua, 0xF3F3F3), (.darkAqua, 0x292929), (.aqua, 0xFFFFFF), (.darkAqua, 0x1E1E1E)] as [(NSAppearance.Name, UInt32)] {
             NSAppearance(named: name)!.performAsCurrentDrawingAppearance {
                 func light(_ color: Color) -> Double {
                     let c = NSColor(color).usingColorSpace(.sRGB)!
                     func f(_ v: CGFloat) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
                     return 0.2126 * f(c.redComponent) + 0.7152 * f(c.greenComponent) + 0.0722 * f(c.blueComponent) + 0.05
                 }
-                for days in [1.0, 5, 20] {
-                    let (a, b) = (light(dateColor(.now.addingTimeInterval(days * 86400), now: .now)), light(Color(hex: back)))
-                    XCTAssertGreaterThanOrEqual(max(a, b) / min(a, b), 4.5, "\(name.rawValue) \(days)")
+                let dates = [1.0, 5, 20].map { ("\($0) days", dateColor(.now.addingTimeInterval($0 * 86400), now: .now)) }
+                for (what, color) in dates + [("warning", weekColor), ("Urgent", urgentColor), ("Canvas", ItemKind.canvas.color)] {
+                    let (a, b) = (light(color), light(Color(hex: back)))
+                    XCTAssertGreaterThanOrEqual(max(a, b) / min(a, b), 4.5, "\(name.rawValue) \(String(back, radix: 16)) \(what)")
                 }
             }
+        }
+    }
+
+    func testCanvasBrownIsUnchangedInDarkMode() {
+        NSAppearance(named: .darkAqua)!.performAsCurrentDrawingAppearance {
+            // What .brown was on macOS 27. A number, not .brown: the system's own differs between macOS versions.
+            XCTAssertEqual(NSColor(ItemKind.canvas.color).usingColorSpace(.sRGB), NSColor(Color(hex: 0xB78A66)).usingColorSpace(.sRGB))
         }
     }
 

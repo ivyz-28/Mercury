@@ -70,7 +70,7 @@ struct ItemList<Top: View>: View {
                 Section { top }
             }
             if tab == .open {
-                ForEach(problems, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                ForEach(problems, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(RowColor(weekColor)) }
             }
 
             if tab != .applied, roleFilters.isActive {
@@ -184,7 +184,7 @@ struct ItemList<Top: View>: View {
                         Text("\(title) (\(rows.count))")
                         Spacer()
                     }
-                    .foregroundStyle(urgent ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
+                    .foregroundStyle(urgent ? AnyShapeStyle(urgentColor) : AnyShapeStyle(.primary))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
