@@ -207,14 +207,15 @@ func calendarLinks(_ string: String?) -> [String] {
 /// Loads every calendar link (Moodle and Canvas alike) and merges them, soonest first.
 /// `maxAge`: use a saved copy up to this many seconds old instead of downloading (see FeedCache.widgetMaxAge).
 /// `message` is the warning in full, `line` what the widgets can show of it in one line (see `warningLine`).
-func loadDeadlines(urlString: String?, deadlinesOnly: Bool, maxAge: TimeInterval = 0) async -> (events: [Deadline], message: String?, line: [String]) {
+func loadDeadlines(urlString: String?, deadlinesOnly: Bool, maxAge: TimeInterval = 0,
+                   defaults: UserDefaults = SharedStore.defaults) async -> (events: [Deadline], message: String?, line: [String]) {
     var seenLinks = Set<String>()
     let links = calendarLinks(urlString).filter { seenLinks.insert($0).inserted }   // the same link pasted twice loads once
     guard !links.isEmpty else { return ([], noCalendarMessage, []) }
     let results = await withTaskGroup(of: (host: String, events: [Deadline], unreadable: Int, problem: LoadProblem?).self) { group in
         for link in links {
             group.addTask {
-                let r = await loadCalendar(link, deadlinesOnly: deadlinesOnly, maxAge: maxAge)
+                let r = await loadCalendar(link, deadlinesOnly: deadlinesOnly, maxAge: maxAge, defaults: defaults)
                 return (feedURL(link)?.host ?? "", r.events, r.unreadable, r.problem)
             }
         }
@@ -252,13 +253,14 @@ func unreadableMessage(_ count: Int) -> String? {
     count == 0 ? nil : count == 1 ? "1 calendar item couldn't be read." : "\(count) calendar items couldn't be read."
 }
 
-private func loadCalendar(_ link: String, deadlinesOnly: Bool, maxAge: TimeInterval) async -> (events: [Deadline], unreadable: Int, problem: LoadProblem?) {
+private func loadCalendar(_ link: String, deadlinesOnly: Bool, maxAge: TimeInterval,
+                          defaults: UserDefaults) async -> (events: [Deadline], unreadable: Int, problem: LoadProblem?) {
     guard let url = feedURL(link) else {
         return ([], 0, LoadProblem(text: "One calendar link isn't a web address (it should start with https://).", reason: "", source: "A link"))
     }
     let site = CourseSite(url: url)
     // The count travels with the events: FeedCache takes a message to mean the whole download is unusable.
-    let r = await FeedCache.load(url, maxAge: maxAge,
+    let r = await FeedCache.load(url, maxAge: maxAge, defaults: defaults, complete: isWholeCalendar,
                                  offline: LoadProblem(text: "Couldn't reach \(site.rawValue).", reason: "Couldn't reach it.", source: site.rawValue),
                                  broken: LoadProblem(text: "\(site.rawValue) didn't return a calendar. Copy the link again and paste it.",
                                                      reason: "Its link didn't work.", source: site.rawValue)) { data in
@@ -298,14 +300,16 @@ enum FeedCache {
 
     /// Downloads `url` and parses it; if that fails, parses the saved copy and says when it was saved.
     /// `parse` returns a message when the data is unusable, so a login page never replaces a good copy.
+    /// Data that isn't `complete` counts as a failed download. Older builds saved such data: it still shows if the download fails.
     static func load<T>(_ url: URL, maxAge: TimeInterval = 0, defaults: UserDefaults = SharedStore.defaults,
-                        offline: LoadProblem, broken: LoadProblem, parse: (Data) -> (T, String?)) async -> (T, LoadProblem?) {
+                        complete: (Data) -> Bool = { _ in true }, offline: LoadProblem, broken: LoadProblem,
+                        parse: (Data) -> (T, String?)) async -> (T, LoadProblem?) {
         let saved = defaults.dictionary(forKey: key(url)).flatMap { d in
             (d["data"] as? Data).flatMap { data in (d["at"] as? Date).map { (data: data, at: $0) } }
         }
         if let saved, (0..<maxAge).contains(Date.now.timeIntervalSince(saved.at)) {
             let result = parse(saved.data)
-            if result.1 == nil { return (result.0, nil) }
+            if result.1 == nil, complete(saved.data) { return (result.0, nil) }
         }
         let fresh = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 15))
         var problem = offline
@@ -314,8 +318,14 @@ enum FeedCache {
             problem = status >= 500 || status == 429 ? offline : broken      // a site that's down or busy says nothing about the link
             if status == 200 {
                 let result = parse(data)
-                guard let message = result.1 else { save(data, for: url, in: defaults); return (result.0, nil) }
-                problem.text = message
+                if let message = result.1 {
+                    problem.text = message
+                } else if complete(data) {
+                    save(data, for: url, in: defaults)
+                    return (result.0, nil)
+                } else {
+                    problem = offline   // cut off on the way: nothing wrong with the link
+                }
             }
         }
         guard let saved else { return (parse(Data()).0, problem) }
@@ -336,12 +346,23 @@ enum FeedCache {
     }
 }
 
+/// A calendar's text, without a byte order mark or blank space around it.
+/// Lenient: a stray non-UTF-8 byte becomes "�" instead of emptying the whole calendar.
+private func calendarText(_ data: Data) -> String {
+    String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines.union(["\u{FEFF}"]))
+}
+
+/// False for a calendar cut off on the way. URLSession can't always tell: a chunked download without its last chunk,
+/// or one with no stated length, arrives as a success. `parseDeadlines` checks the first line.
+private func isWholeCalendar(_ data: Data) -> Bool {
+    calendarText(data).split(whereSeparator: \.isNewline).last?.uppercased() == "END:VCALENDAR"
+}
+
 /// Everything after the download: also used by the debug test gallery.
 func parseDeadlines(_ data: Data, deadlinesOnly: Bool, now: Date, site: CourseSite = .moodle)
     -> (events: [Deadline], message: String?, unreadable: Int) {
-    // Lenient: a stray non-UTF-8 byte becomes "�" instead of emptying the whole calendar.
-    let text = String(decoding: data, as: UTF8.self)
-    guard text.contains("BEGIN:VCALENDAR") else {
+    let text = calendarText(data)
+    guard text.prefix(15).uppercased() == "BEGIN:VCALENDAR" else {
         return ([], "\(site.rawValue) didn't return a calendar. Copy the link again and paste it.", 0)
     }
     var seen = Set<String>(), unreadable = 0

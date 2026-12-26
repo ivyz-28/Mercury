@@ -88,7 +88,7 @@ final class ICSTests: XCTestCase {
 
     func testABadByteDoesNotEmptyTheCalendar() {
         var data = Data(calendar(event("x", "Caf\u{E9} quiz closes", ":20990110T100000Z")).utf8)
-        data.append(0xE9)   // a Latin-1 byte on its own
+        data.insert(0xE9, at: data.range(of: Data(" quiz".utf8))!.lowerBound)   // a Latin-1 byte on its own
         XCTAssertEqual(parseDeadlines(data, deadlinesOnly: true, now: .now).events.count, 1)
     }
 
@@ -338,6 +338,146 @@ final class FeedCacheTests: XCTestCase {
             XCTAssertEqual(r.1?.text, text, "\(status)")
             XCTAssertNotNil(r.1?.savedAt, "\(status)")
         }
+    }
+
+    // MARK: Whole and cut-off calendars, through loadDeadlines like the app and the widget
+
+    private let links = [("Moodle", "https://calendar.test/calendar/export_execute.php"), ("Canvas", "https://calendar.test/feeds/calendars/user_1.ics")]
+    private static func event(_ n: Int) -> String {
+        "BEGIN:VEVENT\r\nUID:event-assignment-\(n)\r\nSUMMARY:Lab \(n) is due\r\nDTSTART:2099011\(n)T100000Z\r\nEND:VEVENT\r\n"
+    }
+    private let twoEvents = "BEGIN:VCALENDAR\r\n" + event(1) + event(2)   // cut off between events
+    private var calendar: String { twoEvents + Self.event(3) + "END:VCALENDAR\r\n" }
+    private var cutOff: [String] {
+        [twoEvents + "BEGIN:VEVENT\r\nUID:event-assignment-3\r\nDTSTART:2099", twoEvents, twoEvents + Self.event(3), twoEvents + Self.event(3) + "END:VCAL"]
+    }
+
+    /// Always with the test's own storage: without `defaults` it would use your saved calendars.
+    private func deadlines(_ link: String, maxAge: TimeInterval = 0) async -> (events: [Deadline], message: String?, line: [String]) {
+        await loadDeadlines(urlString: link, deadlinesOnly: true, maxAge: maxAge, defaults: defaults)
+    }
+    private func saveCopy(_ text: String, of link: String, hoursAgo: Double) -> Date {
+        let at = Date.now.addingTimeInterval(-hoursAgo * 3600)
+        defaults.set(["data": Data(text.utf8), "at": at], forKey: "cache." + FeedCache.digest(link))
+        return at
+    }
+    private func savedCopy(of link: String) -> (data: Data?, at: Date?) {
+        let saved = defaults.dictionary(forKey: "cache." + FeedCache.digest(link))
+        return (saved?["data"] as? Data, saved?["at"] as? Date)
+    }
+
+    /// The server says 200, but the file stops part-way: the old deadlines, ticks and reminders stay, with the usual warning.
+    func testACutOffCalendarKeepsTheSavedCopy() async {
+        let now = ICS.parseDate("20990101T000000Z")!, ticks = RoleStore(defaults: defaults)
+        ticks.markSubmitted("event-assignment-2")
+        for (site, link) in links {
+            StubServer.body = Data(calendar.utf8)
+            let before = Reminders.plan(await deadlines(link).events, submitted: ticks.submitted, lead: 86400, now: now)
+            XCTAssertEqual(before.map(\.id), ["deadline.event-assignment-1", "deadline.event-assignment-3"])
+            let at = saveCopy(calendar, of: link, hoursAgo: 3)
+            for body in cutOff {
+                StubServer.body = Data(body.utf8)
+                let r = await deadlines(link), kept = savedCopy(of: link)
+                XCTAssertEqual(r.events.count, 3, body)
+                XCTAssertEqual(r.message, LoadProblem(text: "Couldn't reach \(site).", reason: "", savedAt: at).message)
+                XCTAssertEqual(r.line, ["\(site) updated 3 hr ago. Couldn't reach it.", "\(site) updated 3 hr ago", "\(site) · 3 hr ago", "Updated 3 hr ago"])
+                XCTAssertEqual(kept.data, Data(calendar.utf8)); XCTAssertEqual(kept.at, at)
+                let submitted = RoleStore(defaults: defaults).submitted
+                XCTAssertEqual(submitted, ["event-assignment-2"])
+                XCTAssertEqual(Reminders.plan(r.events, submitted: submitted, lead: 86400, now: now), before)
+            }
+        }
+    }
+
+    func testACutOffCalendarWithNoSavedCopyShowsTheError() async {
+        for (site, link) in links {
+            for body in cutOff {
+                StubServer.body = Data(body.utf8)
+                let r = await deadlines(link)
+                XCTAssertTrue(r.events.isEmpty)
+                XCTAssertEqual(r.message, "Couldn't reach \(site).", body)
+                XCTAssertEqual(r.line, ["Couldn't reach \(site).", "Couldn't reach \(site)", "\(site) didn't load"])
+                XCTAssertNil(savedCopy(of: link).data)
+            }
+        }
+    }
+
+    func testWholeCalendarsAreSavedHoweverTheyAreWritten() async {
+        var badByte = Data(calendar.utf8)
+        badByte.insert(0xE9, at: badByte.range(of: Data(" is due".utf8))!.lowerBound)
+        let unix = calendar.replacingOccurrences(of: "\r\n", with: "\n")
+        let whole = [calendar, unix, "\u{FEFF}" + calendar, "\r\n " + calendar + " \r\n\r\n\t", "\u{FEFF}\n" + unix + "\n \n",
+                     calendar.lowercased(), String(calendar.dropLast())].map { (Data($0.utf8), 3) }
+            + [(badByte, 3), (Data("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n".utf8), 0)]   // nothing due is fine
+        for (_, link) in links {
+            for (body, count) in whole {
+                _ = saveCopy(twoEvents, of: link, hoursAgo: 3)
+                StubServer.body = body
+                let r = await deadlines(link), text = String(decoding: body, as: UTF8.self)
+                XCTAssertEqual(r.events.count, count, text)
+                XCTAssertNil(r.message, text)
+                XCTAssertEqual(savedCopy(of: link).data, body, text)
+            }
+        }
+    }
+
+    /// Not a calendar at all, even if it mentions one: still a problem with the link.
+    func testALoginPageIsStillABadLink() async {
+        for (site, link) in links {
+            let at = saveCopy(calendar, of: link, hoursAgo: 3)
+            for page in ["<!DOCTYPE html><title>Log in</title>", "<html>An export starts with BEGIN:VCALENDAR", "<html>\r\n" + calendar] {
+                StubServer.body = Data(page.utf8)
+                let r = await deadlines(link), kept = savedCopy(of: link)
+                XCTAssertEqual(r.events.count, 3, page)
+                XCTAssertTrue(r.message?.hasSuffix(". \(site) didn't return a calendar. Copy the link again and paste it.") == true, page)
+                XCTAssertEqual(r.line.first, "\(site) updated 3 hr ago. Its link didn't work.")
+                XCTAssertEqual(kept.data, Data(calendar.utf8)); XCTAssertEqual(kept.at, at)
+            }
+        }
+    }
+
+    /// Builds up to 54 could save a cut-off copy: a widget tap doesn't reuse it, but it's better than nothing when offline.
+    func testACutOffCopyAlreadySavedIsReplacedOrShownWithAWarning() async {
+        for (site, link) in links {
+            StubServer.hits = 0
+            _ = saveCopy(twoEvents, of: link, hoursAgo: 0)
+            StubServer.online = false
+            let offline = await deadlines(link, maxAge: 300)
+            XCTAssertEqual(offline.events.count, 2)
+            XCTAssertTrue(offline.message?.hasSuffix("Couldn't reach \(site).") == true, offline.message ?? "no warning")
+            XCTAssertEqual(StubServer.hits, 1)
+            (StubServer.online, StubServer.body) = (true, Data(calendar.utf8))
+            for _ in 1...2 {   // downloaded once, then the whole copy is reused
+                let r = await deadlines(link, maxAge: 300)
+                XCTAssertEqual(r.events.count, 3); XCTAssertNil(r.message)
+                XCTAssertEqual(StubServer.hits, 2)
+            }
+            XCTAssertEqual(savedCopy(of: link).data, Data(calendar.utf8))
+        }
+    }
+
+    /// Cut-off JSON doesn't decode, so the internships list needs no check of its own. An empty list is a real answer.
+    func testACutOffInternshipsListKeepsTheSavedCopy() async {
+        let list = #"[{"firm":"A","role":"R"},{"firm":"B","role":"R"}]"#
+        func load(_ body: String) async -> (firms: [String], problem: LoadProblem?) {
+            StubServer.body = Data(body.utf8)
+            let r = await FeedCache.load(URL(string: "https://calendar.test/openings.json")!, defaults: defaults, offline: LoadProblem(text: "Offline.", reason: ""),
+                                         broken: LoadProblem(text: "Broken.", reason: "")) { data in
+                let p = parseOpenings(data, keyword: nil, now: .now)
+                return (p.openings.map(\.firm).sorted(), p.message)
+            }
+            return (r.0, r.1)
+        }
+        for (body, text) in [(list, nil), (String(list.dropLast()), "The internships list link doesn't point to a list of roles. Copy the link again and paste it in Settings."),
+                             (#"[{"firm":"A","role":"R"},{"fi"#, "The internships list link doesn't point to a list of roles. Copy the link again and paste it in Settings."),
+                             (#"[{"firm":1}]"#, "No roles in the internships list could be read.")] {
+            let r = await load(body)
+            XCTAssertEqual(r.firms, ["A", "B"], body)
+            XCTAssertEqual(r.problem?.text, text, body)
+        }
+        let empty = await load("[]")
+        XCTAssertEqual(empty.firms, []); XCTAssertNil(empty.problem)
+        XCTAssertEqual(savedCopy(of: "https://calendar.test/openings.json").data, Data("[]".utf8))
     }
 }
 
