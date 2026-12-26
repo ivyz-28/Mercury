@@ -472,7 +472,7 @@ func filterOpenings(_ all: [Opening], keyword: String?, now: Date) -> [Opening] 
         .filter { $0.matches(keyword: keyword) }
         .sorted { a, b in
             let ca = a.closes ?? .distantFuture, cb = b.closes ?? .distantFuture
-            return ca != cb ? ca < cb : (a.posted ?? .distantPast) > (b.posted ?? .distantPast)
+            return ca != cb ? ca < cb : (a.postedDay(today: today) ?? .distantPast) > (b.postedDay(today: today) ?? .distantPast)
         }
 }
 
@@ -647,12 +647,23 @@ extension Opening {
         return k.isEmpty || matchesSearch(k, in: "\(firm) \(role) \(type ?? "")")
     }
 
+    /// The posting day to sort and judge a role by. Feed dates are UTC, so "tomorrow" counts as today; a date further
+    /// ahead is a mistake, or a role that isn't open yet, and counts as no date (it would sit at the top until then).
+    func postedDay(today: Date) -> Date? {
+        guard let posted, posted <= today.addingTimeInterval(36 * 3600) else { return nil }
+        return min(posted, today)
+    }
+
     /// Posted in the last 7 days (today and the 6 before). Roles with no posting date count only if they have a
-    /// deadline (ones you added by hand); a job-board role with no dates would otherwise sit at the top for ever.
-    func isRecent(now: Date) -> Bool { posted.map { daysUntil($0, now: now) >= -6 } ?? (closes != nil) }
+    /// deadline (ones you added by hand); a job-board role with no dates would otherwise be listed for ever.
+    func isRecent(now: Date) -> Bool {
+        postedDay(today: Calendar.current.startOfDay(for: now)).map { daysUntil($0, now: now) >= -6 } ?? (closes != nil)
+    }
 
     /// Posted within about a day. The feed only has dates, not times, so this means posted today or yesterday.
-    func isNew(now: Date) -> Bool { posted.map { daysUntil($0, now: now) >= -1 } ?? false }
+    func isNew(now: Date) -> Bool {
+        postedDay(today: Calendar.current.startOfDay(for: now)).map { daysUntil($0, now: now) >= -1 } ?? false
+    }
 
     /// Firm name, or a placeholder when the feed left it empty.
     var displayFirm: String {

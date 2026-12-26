@@ -118,7 +118,7 @@ enum TestFixtures {
             o("Unilever", "Marketing Intern", "Marketing internship", posted: -3, location: "London, UK"),
             o("Goldman Sachs", "Spring Insight", "Investment banking spring week", closes: 7, location: "London, UK"),
             o("Mystery Co", "Intern", "Internship", posted: -4)])),
-        ("O20 Posting age: hand-added role on top, then NEW today, NEW yesterday, 3 days, 6 days; 7, 8 and 30 days hidden", json([
+        ("O20 Posting age: NEW today, NEW yesterday, 3 days, 6 days, spring week from 40 days ago, hand-added role with no date last; internships from 7, 8 and 30 days ago hidden", json([
             o("Old Co", "Analyst Intern", "Quant internship", posted: -30),
             o("Six Co", "SWE Intern", "Software internship", posted: -6),
             o("Week Co", "SWE Intern", "Software internship", posted: -7),
@@ -126,7 +126,8 @@ enum TestFixtures {
             o("Three Co", "Quant Intern", "Quant internship", posted: -3),
             o("Today Co", "ML Intern", "AI/ML/Data internship", posted: 0),
             o("Yesterday Co", "Quant Intern", "Quant internship", posted: -1),
-            o("Hand Added", "Spring Insight", "Spring week", closes: 12)])),
+            o("Hand Added", "Spring Insight", "Spring week", closes: 12),
+            o("Old Spring Co", "Spring Insight", "Spring week", posted: -40)])),
         ("O21 Types: Engineering, Consulting, Marketing (Reed role, despite a Banking type), Law; same role in London and Leeds shows twice", json([
             o("Arup", "Vacation Scheme", "Engineering vacation scheme", posted: -1, location: "London, UK"),
             o("Accenture", "Analyst", "Technology consulting", posted: -1, location: "London, UK"),

@@ -335,22 +335,23 @@ struct OpeningsView: View {
     }
     private var starredOnly: Bool { starredOnlyOverride ?? currentStarredOnly(stateKey) }
     private var stateKey: String { widgetStateKey("InternshipOpenings", family) }
-    /// Hidden and applied roles left out; newest first, hand-added roles at the top. Starred only: roles that have
-    /// left the list come last.
-    private var shown: [Opening] {
+    /// Hidden and applied roles left out; newest first, roles with no posting date at the end. Starred only: roles that
+    /// have left the list come last. Not private: the tests check the order.
+    var shown: [Opening] {
         let interests = interests   // read the shared setting once, not per role
         func visible(_ o: Opening) -> Bool {
-            !roles.hidden.contains(o.id) && roles.applied[o.id] == nil
-                && (!starredOnly || roles.starred.contains(o.id))
-                && interests.contains(o.kind)   // only the role types chosen in the app's Settings
-                && (filter == nil || o.kind == filter)
-                && (starredOnly || o.isRecent(now: entry.date))   // only roles posted in the last week (starred: all)
+            guard !roles.hidden.contains(o.id), roles.applied[o.id] == nil, !starredOnly || roles.starred.contains(o.id) else { return false }
+            let kind = o.kind   // worked out from the role's words each time it's asked for
+            return interests.contains(kind)   // only the role types chosen in the app's Settings
+                && (filter == nil || kind == filter)
+                // Only roles posted in the last week (starred: all). Spring weeks open months ahead, so every open one shows.
+                && (starredOnly || kind == .spring || o.isRecent(now: entry.date))
         }
         let departed = starredOnly ? roles.departedStars(from: entry.openings).filter { $0.matches(keyword: entry.keyword) && visible($0) } : []
+        let today = Calendar.current.startOfDay(for: entry.date)
         return entry.openings.filter(visible).enumerated()
             .sorted { a, b in
-                // Newest first; hand-added roles (no posting date, usually with a deadline) at the very top.
-                let (pa, pb) = (a.element.posted ?? .distantFuture, b.element.posted ?? .distantFuture)
+                let (pa, pb) = (a.element.postedDay(today: today) ?? .distantPast, b.element.postedDay(today: today) ?? .distantPast)
                 return pa != pb ? pa > pb : a.offset < b.offset
             }
             .map(\.element) + departed
@@ -389,7 +390,8 @@ struct OpeningsView: View {
                 }
                 if shown.isEmpty {
                     Text(starredOnly ? "No starred roles\(filter.map { " in \($0.rawValue)" } ?? "")"
-                         : interests.isEmpty ? "Choose role types in Mercury's Settings" : filter == nil ? "No roles posted this week" : "No new roles in \(filter!.rawValue) this week")
+                         : interests.isEmpty ? "Choose role types in Mercury's Settings" : filter == nil ? "No roles posted this week"
+                         : filter == .spring ? "No open spring weeks" : "No new roles in \(filter!.rawValue) this week")
                         .font(WidgetStyle.rowTitle).foregroundStyle(.secondary)
                 }
                 ForEach(shown.dropFirst(offset).prefix(limit), id: \.rowID) { o in

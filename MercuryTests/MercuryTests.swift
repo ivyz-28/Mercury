@@ -187,7 +187,7 @@ final class FeedTests: XCTestCase {
 
     func testPostedInTheLastSevenDays() {
         func role(_ days: Int) -> Opening {
-            Opening(firm: "F", role: "R", type: nil, closes: nil, posted: Calendar.current.date(byAdding: .day, value: days, to: .now))
+            Opening(firm: "F", role: "R", type: nil, closes: nil, posted: Calendar.current.date(byAdding: .day, value: days, to: Calendar.current.startOfDay(for: .now)))   // midnight, as in the feed
         }
         XCTAssertTrue(role(-6).isRecent(now: .now))
         XCTAssertFalse(role(-7).isRecent(now: .now))
@@ -196,6 +196,9 @@ final class FeedTests: XCTestCase {
         XCTAssertTrue(role(-1).isNew(now: .now))
         XCTAssertFalse(role(-2).isNew(now: .now))
         XCTAssertFalse(Opening(firm: "F", role: "R", type: nil, closes: nil, posted: nil).isNew(now: .now))
+        XCTAssertTrue(role(1).isNew(now: .now))      // the feed's UTC date can be a day ahead of the Mac's
+        XCTAssertFalse(role(2).isNew(now: .now))
+        XCTAssertFalse(role(2).isRecent(now: .now))
     }
 }
 
@@ -338,6 +341,41 @@ final class WidgetPagingTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(coloured.count, 62, age)              // two whole 32 pt bars, less their round ends
             XCTAssertLessThanOrEqual(try XCTUnwrap(coloured.last), 146, age)   // inside the bottom margin
         }
+    }
+
+    /// Newest first, whatever is starred, undated, dated in the future or closing soon; open spring weeks of any age,
+    /// other roles only from the last week.
+    @MainActor func testInternshipsWidgetOrder() throws {
+        let now = Date.now
+        func day(_ days: Int) -> String { Opening.dayFormat.string(from: Calendar.current.date(byAdding: .day, value: days, to: now)!) }
+        func role(_ firm: String, _ type: String, posted: Int? = nil, closes: Int? = nil) -> [String: String] {
+            var r = ["firm": firm, "role": "R", "type": type]
+            r["posted"] = posted.map(day)
+            r["closes"] = closes.map(day)
+            return r
+        }
+        let feed = [role("Jane Street", "Spring week", closes: 1), role("Closed spring", "Spring week", posted: 0, closes: -1),
+                    role("Old spring", "Spring week", posted: -200), role("Spring closing", "Spring week", posted: -40, closes: 2),
+                    role("Future", "Software internship", posted: 10, closes: 30), role("Future rolling", "Software internship", posted: 10),
+                    role("Undated rolling", "Software internship"), role("Week-old quant", "Quant internship", posted: -7, closes: 1),
+                    role("Six days", "Quant internship", posted: -6), role("New spring", "Spring week", posted: -1),
+                    role("Tomorrow", "Software internship", posted: 1), role("Today A", "Quant internship", posted: 0),
+                    role("Today B", "Quant internship", posted: 0)]
+        let openings = parseOpenings(try JSONEncoder().encode(feed), keyword: nil, now: now).openings
+        let store = RoleStore(defaults: try freshDefaults())
+        func shown(_ filter: ItemKind? = nil, starred: Bool = false) -> [String] {
+            OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: OpeningsEntry(date: now, openings: openings, message: nil),
+                         familyOverride: .systemMedium, filterOverride: .some(filter), starredOnlyOverride: starred, roles: store).shown.map(\.firm)
+        }
+        // The first three count as posted today, so they keep the feed's order between them.
+        let all = shown()
+        XCTAssertEqual(Set(all.prefix(3)), ["Tomorrow", "Today A", "Today B"])
+        XCTAssertEqual(Array(all.dropFirst(3)), ["New spring", "Six days", "Spring closing", "Old spring", "Jane Street", "Future"])
+        XCTAssertEqual(shown(.spring), ["New spring", "Spring closing", "Old spring", "Jane Street"])
+        XCTAssertEqual(openings.filter { $0.isNew(now: now) }.map(\.firm).sorted(), ["New spring", "Today A", "Today B", "Tomorrow"])
+        for firm in ["Jane Street", "Today B"] { store.toggleStar(try XCTUnwrap(openings.first { $0.firm == firm })) }
+        XCTAssertEqual(shown(), all)   // a star doesn't move a role
+        XCTAssertEqual(shown(starred: true), ["Today B", "Jane Street"])
     }
 
     func testRowsFitAndTheArrowsShowEachOnce() {
