@@ -194,11 +194,6 @@ func feedURL(_ string: String?) -> URL? {
     return url.scheme?.lowercased() == "https" ? url : nil
 }
 
-/// HTTP responses must be 200; non-HTTP ones (debug data: URLs) have no status code.
-private func isOK(_ response: URLResponse) -> Bool {
-    (response as? HTTPURLResponse).map { $0.statusCode == 200 } ?? true
-}
-
 
 /// Shown when no link is set, in the app's Settings or the widget's own.
 let noCalendarMessage = "Open Mercury, click Settings, and paste your Moodle or Canvas calendar link."
@@ -282,15 +277,15 @@ struct LoadProblem {
 
     var message: String { savedAt.map { "Last updated \($0.formatted(.relative(presentation: .named))). \(text)" } ?? text }
     var short: String { savedAt == nil ? text : "\(facts[0]). \(reason)" }
-    /// For `warningLine`: "Moodle updated 3 hr ago", then "Updated 3 hr ago".
+    /// For `warningLine`: "Moodle updated 3 hr ago", then "Moodle · 3 hr ago" (128 pt at its widest, all that Small has), then "Updated 3 hr ago".
     var facts: [String] {
         guard let savedAt else {
             return [text.prefix { $0 != "." && $0 != "(" }.trimmingCharacters(in: .whitespaces)] + (source.map { ["\($0) didn't load"] } ?? [])
         }
         // "3 hr ago" in every region: some write "24 mins ago" or "24 min. ago", which is too wide for the small widget.
         let style = Date.RelativeFormatStyle(presentation: .named, unitsStyle: .abbreviated, locale: Locale(identifier: "en_GB"))
-        let age = "pdated \(savedAt.formatted(style))"
-        return (source.map { ["\($0) u\(age)"] } ?? []) + ["U\(age)"]
+        let age = savedAt.formatted(style)
+        return (source.map { ["\($0) updated \(age)", "\($0) · \(age)"] } ?? []) + ["Updated \(age)"]
     }
 }
 
@@ -315,8 +310,9 @@ enum FeedCache {
         let fresh = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 15))
         var problem = offline
         if let (data, response) = fresh {
-            problem = broken
-            if isOK(response) {
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 200   // debug data: URLs have none
+            problem = status >= 500 || status == 429 ? offline : broken      // a site that's down or busy says nothing about the link
+            if status == 200 {
                 let result = parse(data)
                 guard let message = result.1 else { save(data, for: url, in: defaults); return (result.0, nil) }
                 problem.text = message

@@ -113,7 +113,7 @@ struct PageCounter: View {
             .font(WidgetStyle.small)
             .foregroundStyle(.secondary)
             .fixedSize()
-            .accessibilityLabel("Showing \(one ? "" : "\(offset + 1) to ")\(last) of \(count) roles")
+            .accessibilityHidden(true)   // the arrows' label already says it
     }
 }
 
@@ -459,7 +459,7 @@ struct OpeningsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func header(offset: Int, count: Int, limit: Int, counter: Bool) -> some View {
+    func header(offset: Int, count: Int, limit: Int, counter: Bool) -> some View {
         HStack(spacing: small ? 4 : 6) {
             FilterButton(current: filter, widget: stateKey, compact: small)
                 .frame(maxWidth: small ? .infinity : nil, alignment: .leading)   // no Spacer: its gap would leave "Hardware" no room to spare
@@ -474,8 +474,8 @@ struct OpeningsView: View {
     }
 
     /// Right-hand end of a row's first line: the type or, when the filter already says that, the posting date
-    /// (unless the second line has it).
-    private func tag(_ o: Opening) -> String? {
+    /// (unless the second line has it). Not private: tested.
+    func tag(_ o: Opening) -> String? {
         if filter == nil { return o.kind.rawValue }
         guard o.closes != nil else { return nil }
         return o.postedDay(today: Calendar.current.startOfDay(for: entry.date)).map { "Posted " + dateText($0, now: entry.date) }

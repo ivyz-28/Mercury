@@ -178,7 +178,7 @@ final class FeedTests: XCTestCase {
         XCTAssertNil(calendarWarning([], unreadable: 0))
         let one = try XCTUnwrap(calendarWarning([problem("Moodle", hoursAgo: 3)], unreadable: 0))
         XCTAssertEqual(one.message, problem("Moodle", hoursAgo: 3).message)
-        XCTAssertEqual(one.line, ["Moodle updated 3 hr ago. Couldn't reach it.", "Moodle updated 3 hr ago", "Updated 3 hr ago"])
+        XCTAssertEqual(one.line, ["Moodle updated 3 hr ago. Couldn't reach it.", "Moodle updated 3 hr ago", "Moodle · 3 hr ago", "Updated 3 hr ago"])
 
         let unread = try XCTUnwrap(calendarWarning([], unreadable: 3))
         XCTAssertEqual(unread.message, "3 calendar items couldn't be read.")
@@ -189,9 +189,9 @@ final class FeedTests: XCTestCase {
         let all = [problem("Moodle", hoursAgo: 3), problem("Canvas", hoursAgo: nil), problem("Moodle", hoursAgo: 50), problem("Canvas", hoursAgo: nil)]
         for problems in [all, all.reversed()] {
             let w = try XCTUnwrap(calendarWarning(problems, unreadable: 2))
-            XCTAssertTrue(w.message.hasPrefix("Couldn't reach Canvas. Last updated 2 days ago. Couldn't reach Moodle. Last updated 3"), w.message)
+            XCTAssertTrue(w.message.hasPrefix("Couldn't reach Canvas. \(all[2].message) \(all[0].message)"), w.message)   // 50 hours is "3 days" just after midnight
             XCTAssertTrue(w.message.hasSuffix("2 calendar items couldn't be read."))
-            XCTAssertEqual(w.line[0], "Couldn't reach Canvas. Moodle updated 2 days ago. Moodle updated 3 hr ago. 2 calendar items couldn't be read.")
+            XCTAssertEqual(w.line[0], "Couldn't reach Canvas. \(all[2].facts[0]). Moodle updated 3 hr ago. 2 calendar items couldn't be read.")
             XCTAssertEqual(Array(w.line.dropFirst()), ["Couldn't reach Canvas, +3 more", "Couldn't reach Canvas", "Canvas didn't load"])
         }
     }
@@ -266,13 +266,13 @@ final class FeedTests: XCTestCase {
 
 /// Answers every request to calendar.test itself and counts them, so nothing here touches the network.
 private final class StubServer: URLProtocol {
-    static var hits = 0, online = true, body = Data()
+    static var hits = 0, online = true, status = 200, body = Data()
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "calendar.test" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Self.hits += 1
         guard Self.online else { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)); return }
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: nil, headerFields: nil)!,
                             cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Self.body)
         client?.urlProtocolDidFinishLoading(self)
@@ -286,7 +286,7 @@ final class FeedCacheTests: XCTestCase {
     override func setUpWithError() throws {
         defaults = try freshDefaults()
         URLProtocol.registerClass(StubServer.self)
-        (StubServer.hits, StubServer.online, StubServer.body) = (0, true, Data("one".utf8))
+        (StubServer.hits, StubServer.online, StubServer.status, StubServer.body) = (0, true, 200, Data("one".utf8))
     }
     override func tearDown() {
         URLProtocol.unregisterClass(StubServer.self)
@@ -326,6 +326,18 @@ final class FeedCacheTests: XCTestCase {
         XCTAssertTrue(offline.1?.message.hasPrefix("Last updated ") == true)
         XCTAssertTrue(offline.1?.message.hasSuffix(". Offline.") == true)
         XCTAssertLessThan(abs(try XCTUnwrap(offline.1?.savedAt).timeIntervalSinceNow), 60)
+    }
+
+    /// Nothing but a good download replaces the saved copy, and a site that's down or busy isn't called a bad link.
+    func testABadDownloadKeepsTheSavedCopy() async throws {
+        _ = await load(maxAge: 0)
+        for (status, body, text) in [(200, "", "Empty."), (404, "x", "Broken."), (403, "x", "Broken."), (429, "x", "Offline."), (503, "x", "Offline.")] {
+            (StubServer.status, StubServer.body) = (status, Data(body.utf8))
+            let r = await load(maxAge: 0)
+            XCTAssertEqual(r.0, "one", "\(status)")
+            XCTAssertEqual(r.1?.text, text, "\(status)")
+            XCTAssertNotNil(r.1?.savedAt, "\(status)")
+        }
     }
 }
 
@@ -437,10 +449,21 @@ final class WidgetPagingTests: XCTestCase {
                 lines.append(try XCTUnwrap(calendarWarning([problem], unreadable: 0)).line)
             }
         }
-        for line in lines {
-            let size = NSHostingView(rootView: WarningLine(message: "", line: [line.last!])).fittingSize
-            XCTAssertLessThanOrEqual(size.width, 128, line.last!)
-            XCTAssertLessThanOrEqual(size.height, 15, line.last!)
+        var texts = lines.map { $0.last! }
+        // Small also has room for which calendar is old, at any age.
+        for source in ["Moodle", "Canvas"] {
+            for (unit, most) in [(60.0, 59), (3600, 23), (86400, 400)] {
+                for n in 1...most {
+                    let facts = LoadProblem(text: "", reason: "", source: source, savedAt: Date.now.addingTimeInterval(-Double(n) * unit)).facts
+                    XCTAssertTrue(facts[1].hasPrefix("\(source) · "), facts[1])
+                    texts.append(facts[1])
+                }
+            }
+        }
+        for text in Set(texts) {
+            let size = NSHostingView(rootView: WarningLine(message: "", line: [text])).fittingSize
+            XCTAssertLessThanOrEqual(size.width, 128, text)
+            XCTAssertLessThanOrEqual(size.height, 15, text)
         }
     }
 
@@ -461,11 +484,8 @@ final class WidgetPagingTests: XCTestCase {
     /// Every type's name fits beside the arrow and the star in Small's 128 pt.
     @MainActor func testSmallHeaderFits() {
         for kind in [nil] + ItemKind.roleKinds.map(Optional.some) {
-            let header = HStack(spacing: 4) {
-                FilterButton(current: kind, widget: "t", compact: true)
-                ScrollButtons(kind: "t", offset: 0, count: 9, limit: 2, size: 22, single: true)
-                StarredToggle(starredOnly: false, widget: "t", size: 22)
-            }
+            let header = OpeningsView(interestsOverride: Self.everyKind, entry: OpeningsEntry(date: .now, openings: [], message: nil), familyOverride: .systemSmall,
+                                      filterOverride: .some(kind), starredOnlyOverride: false).header(offset: 0, count: 9, limit: 2, counter: false)
             XCTAssertLessThanOrEqual(NSHostingView(rootView: header).fittingSize.width, 126, kind?.rawValue ?? "All")
         }
     }
@@ -503,6 +523,20 @@ final class WidgetPagingTests: XCTestCase {
         for firm in ["Jane Street", "Today B"] { store.toggleStar(try XCTUnwrap(openings.first { $0.firm == firm })) }
         XCTAssertEqual(shown(), all)   // a star doesn't move a role
         XCTAssertEqual(shown(starred: true), ["Today B", "Jane Street"])
+    }
+
+    /// The type, or the posting date once the filter says the type, unless the second line already has that date.
+    @MainActor func testTheTagShowsWhatTheRowDoesNot() throws {
+        let now = Date.now, roles = RoleStore(defaults: try freshDefaults())
+        func tag(_ filter: ItemKind?, posted: Date?, closes: Date?) -> String? {
+            OpeningsView(entry: OpeningsEntry(date: now, openings: [], message: nil), filterOverride: .some(filter), roles: roles)
+                .tag(Opening(firm: "F", role: "R", type: "Spring week", closes: closes, posted: posted))
+        }
+        let posted = now.addingTimeInterval(-3 * 86400), closes = now.addingTimeInterval(9 * 86400)
+        XCTAssertEqual(tag(nil, posted: posted, closes: closes), ItemKind.spring.rawValue)
+        XCTAssertEqual(tag(.spring, posted: posted, closes: closes), "Posted " + dateText(posted, now: now))
+        XCTAssertNil(tag(.spring, posted: posted, closes: nil))
+        XCTAssertNil(tag(.spring, posted: nil, closes: closes))
     }
 
     func testRowsFitAndTheArrowsShowEachOnce() {
