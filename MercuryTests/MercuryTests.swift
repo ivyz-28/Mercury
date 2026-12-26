@@ -553,8 +553,8 @@ final class WidgetPagingTests: XCTestCase {
     /// Two whole rows on Small and Medium, in both widgets, with no warning, a short one, and one far too long.
     @MainActor func testSmallAndMediumDrawTwoWholeRows() throws {
         let now = Date.now
-        let openings = ["Jane Street", "Firm B", "Firm C", "Firm D"].map {
-            Opening(firm: $0, role: "FTTP", type: "Spring week", closes: now.addingTimeInterval(16 * 86400), posted: now, location: "London, UK")
+        let openings = ["Jane Street", "A new company with a very long name", "Firm C", "Firm D"].map {
+            Opening(firm: $0, role: $0 == "Jane Street" ? "FTTP" : "First-year Discovery Programme", type: "Spring week", closes: now.addingTimeInterval(16 * 86400), posted: now, location: "London, UK")
         }
         let deadlines = (1...4).map { Deadline(id: "\($0)", title: "Sheet \($0) is due", course: "Course", date: now.addingTimeInterval(Double($0) * 86400)) }
         let roles = RoleStore(defaults: try freshDefaults())
@@ -576,6 +576,71 @@ final class WidgetPagingTests: XCTestCase {
             for bar in bars { XCTAssertGreaterThanOrEqual(bar.count, 30, name) }     // a whole 32 pt bar, less its round ends
             XCTAssertLessThanOrEqual(try XCTUnwrap(bars.last).upperBound, 147, name)   // inside the bottom margin
         }
+    }
+
+    private func date(_ day: String) throws -> Date { try XCTUnwrap(Opening.dayFormat.date(from: day)) }
+
+    /// Small, seen in the afternoon of `day`.
+    @MainActor private func small(on day: String) throws -> OpeningsView {
+        OpeningsView(interestsOverride: Self.everyKind, entry: OpeningsEntry(date: try date(day).addingTimeInterval(15 * 3600), openings: [], message: nil),
+                     familyOverride: .systemSmall, filterOverride: .some(nil), starredOnlyOverride: false, roles: RoleStore(defaults: try freshDefaults()))
+    }
+
+    /// Small's two-line rows: "By", and the year only from 11 months ahead. Closed and posting dates keep theirs.
+    @MainActor func testSmallRowDates() throws {
+        func words(_ now: String, closes: String? = nil, posted: String? = nil, short: Bool = true) throws -> String {
+            try small(on: now).dateWords(Opening(firm: "F", role: "R", type: nil, closes: try closes.map(date), posted: try posted.map(date)), short: short)
+        }
+        func text(_ day: String, year: Bool) throws -> String {
+            let d = try date(day)
+            return d.formatted(year ? .dateTime.day().month(.abbreviated).year() : .dateTime.day().month(.abbreviated))
+        }
+        for (now, closes, year) in [("2026-12-26", "2026-12-26", false), ("2026-12-26", "2027-01-03", false), ("2026-12-26", "2027-11-25", false),
+                                    ("2026-12-26", "2027-11-26", true), ("2026-12-26", "2028-01-03", true), ("2026-01-10", "2026-12-15", false)] {
+            XCTAssertEqual(try words(now, closes: closes, posted: now), try "By " + text(closes, year: year))
+        }
+        XCTAssertEqual(try words("2026-12-26", closes: "2027-01-03", short: false), try "Closes " + text("2027-01-03", year: true))   // the other rows
+        XCTAssertEqual(try words("2026-12-26", closes: "2026-12-25"), try "Closed " + text("2026-12-25", year: false))
+        XCTAssertEqual(try words("2027-01-02", closes: "2026-12-30"), try "Closed " + text("2026-12-30", year: true))
+        XCTAssertEqual(try words("2026-12-26", posted: "2026-12-24"), try "Posted " + text("2026-12-24", year: false))
+        XCTAssertEqual(try words("2027-01-02", posted: "2026-12-30"), try "Posted " + text("2026-12-30", year: true))
+        XCTAssertEqual(try words("2026-12-26"), "Rolling")
+    }
+
+    /// VoiceOver still gets what Small's two-line rows leave out.
+    @MainActor func testSmallRowsSpeakInFull() throws {
+        let widget = try small(on: "2026-12-26"), closes = try date("2027-01-03")
+        let full = "Closes " + closes.formatted(.dateTime.day().month(.abbreviated).year())
+        XCTAssertEqual(widget.spoken(Opening(firm: "F", role: "First-year Discovery Programme", type: "Spring week", closes: closes, posted: nil, location: "London, UK")),
+                       "London, First-year Discovery Programme, \(ItemKind.spring.rawValue), \(full)")
+        XCTAssertEqual(widget.spoken(Opening(firm: "F", role: " ", type: "Spring week", closes: nil, posted: nil)), "\(ItemKind.spring.rawValue), Rolling")
+    }
+
+    /// Small's two-line rows: no city, no middle dot without a role name, and the longest date fits in 128 pt.
+    @MainActor func testSmallRowsLeaveOutTheCityAndAStrayDot() throws {
+        let widget = try small(on: "2026-12-26")
+        func width(_ firm: String, role: String = "", posted: String? = nil, city: String? = nil, threeLine: Bool = false) throws -> CGFloat {
+            let role = Opening(firm: firm, role: role, type: "Spring week", closes: nil, posted: try posted.map(date), location: city)
+            return NSHostingView(rootView: widget.row(role, threeLine: threeLine)).fittingSize.width
+        }
+        let long = "A company with a very long name"
+        XCTAssertEqual(try width(long, posted: "2026-12-26", city: "London, UK"), try width(long, posted: "2026-12-26"))
+        XCTAssertGreaterThan(try width(long, city: "London, UK", threeLine: true), try width(long, threeLine: true))
+        let rolling = NSHostingView(rootView: Text("Rolling").font(WidgetStyle.small)).fittingSize.width
+        XCTAssertEqual(try width("F", role: " "), rolling + 10, accuracy: 1)   // the bar and its gap are 10 pt
+        XCTAssertGreaterThan(try width("F", role: "R"), rolling + 15)
+        for month in 1...12 { XCTAssertLessThanOrEqual(try width("F", posted: String(format: "2025-%02d-28", month)), 128) }
+    }
+
+    /// After New Year "Posted 1 Dec 2026" leaves no room for a readable role name: the date stands alone, not beside half a letter.
+    @MainActor func testSmallRowsNeverShowHalfALetter() throws {
+        func drawn(_ role: String, on day: String) throws -> Data? {
+            let o = Opening(firm: "F", role: role, type: "Spring week", closes: nil, posted: try date("2026-12-01"))
+            return ImageRenderer(content: try small(on: day).row(o, threeLine: false).frame(width: 128, alignment: .leading)).nsImage?.tiffRepresentation
+        }
+        let role = "First-year Discovery Programme"
+        XCTAssertEqual(try XCTUnwrap(drawn(role, on: "2027-01-02")), try drawn("", on: "2027-01-02"))
+        XCTAssertNotEqual(try XCTUnwrap(drawn(role, on: "2026-12-26")), try drawn("", on: "2026-12-26"))
     }
 
     /// Whatever the warning, its shortest form fits Small's 128 pt, and it stays one 15 pt line.

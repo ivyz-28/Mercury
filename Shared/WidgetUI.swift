@@ -481,8 +481,8 @@ struct OpeningsView: View {
         return o.postedDay(today: Calendar.current.startOfDay(for: entry.date)).map { "Posted " + dateText($0, now: entry.date) }
     }
 
-    // Colour key: side bar + tag = type of role, date colour = how soon it closes.
-    private func row(_ o: Opening, threeLine: Bool) -> some View {
+    // Colour key: side bar + tag = type of role, date colour = how soon it closes. Not private: tested.
+    func row(_ o: Opening, threeLine: Bool) -> some View {
         HStack(alignment: .top, spacing: 7) {
             RoundedRectangle(cornerRadius: 1.5).fill(o.kind.color).frame(width: 3)
             VStack(alignment: .leading, spacing: 2) {
@@ -493,7 +493,7 @@ struct OpeningsView: View {
                     }
                     if o.isNew(now: entry.date) { NewBadge(size: 8) }
                     Text(o.displayFirm).font(WidgetStyle.rowTitle).lineLimit(1).layoutPriority(1)
-                    if let place = o.shortLocation {
+                    if !small || threeLine, let place = o.shortLocation {   // Small's two-line rows leave the room to the company name
                         Text("| \(place)").foregroundStyle(.secondary).lineLimit(1)   // location gives way first
                             .accessibilityLabel(place)
                     }
@@ -505,6 +505,19 @@ struct OpeningsView: View {
                 if threeLine {
                     if hasRole(o) { roleText(o) }
                     dateLabel(o)
+                } else if small {
+                    ViewThatFits(in: .horizontal) {
+                        if hasRole(o) {
+                            HStack(spacing: 4) {
+                                dateLabel(o, short: true).fixedSize()   // the role name gives way, never the date
+                                Text("·").foregroundStyle(.tertiary)
+                                roleText(o).frame(idealWidth: 20, maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        dateLabel(o, short: true)   // under 20 pt left for the role name: only half a letter would show
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(spoken(o))
                 } else {
                     HStack(spacing: 4) {
                         if hasRole(o) {
@@ -526,10 +539,25 @@ struct OpeningsView: View {
         Text(o.role).foregroundStyle(.secondary).lineLimit(1)
     }
 
-    private func dateLabel(_ o: Opening) -> some View {
-        Text(o.closes.map { (daysUntil($0, now: entry.date) < 0 ? "Closed " : "Closes ") + dateText($0, now: entry.date) }
-             ?? o.posted.map { "Posted " + dateText($0, now: entry.date) }
-             ?? "Rolling")
+    /// What VoiceOver reads for the second line of Small's two-line rows, which leave some of it out. Not private: tested.
+    func spoken(_ o: Opening) -> String {
+        [o.shortLocation, hasRole(o) ? o.role : nil, o.kind.rawValue, dateWords(o)].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// "Closes 19 Feb"; `short`: "By 19 Feb", with the year only from 11 months ahead. Not private: tested.
+    func dateWords(_ o: Opening, short: Bool = false) -> String {
+        let now = entry.date, cal = Calendar.current
+        if short, let closes = o.closes, daysUntil(closes, now: now) >= 0 {
+            let near = closes < cal.date(byAdding: .month, value: 11, to: cal.startOfDay(for: now))!
+            return "By " + dateText(closes, now: near ? closes : now)   // seen from its own year, a date has no year
+        }
+        return o.closes.map { (daysUntil($0, now: now) < 0 ? "Closed " : "Closes ") + dateText($0, now: now) }
+            ?? o.posted.map { "Posted " + dateText($0, now: now) }
+            ?? "Rolling"
+    }
+
+    private func dateLabel(_ o: Opening, short: Bool = false) -> some View {
+        Text(dateWords(o, short: short))
             .foregroundStyle(o.closes.map { dateColor($0, now: entry.date, dateOnly: true) } ?? .secondary)
             .lineLimit(1)
     }
