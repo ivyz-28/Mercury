@@ -143,6 +143,11 @@ enum TestFixtures {
          + " {\"firm\": \"Bad Date Co\", \"role\": \"x\", \"closes\": \"10/01/2027\"},"
          + " {\"role\": \"No firm\"},"
          + " {\"firm\": \"Empty Close Co\", \"role\": \"Rolling role\", \"type\": \"Spring week\", \"closes\": \"\"}]"),
+        ("O22 Spring weeks: two with a posting and a closing date, one posted only, one closing only", json([
+            o("Both Dates Co", "Spring Insight", "Spring week", closes: 22, posted: -2, location: "London, UK"),
+            o("Older Both Co", "Spring Insight", "Spring week", closes: 5, posted: -40, location: "London, UK"),
+            o("Posted Only Co", "Spring Insight", "Spring week", posted: -50, location: "London, UK"),
+            o("Closing Only Co", "Spring Insight", "Spring week", closes: 12, location: "London, UK")])),
     ]
 
     /// UTC timestamp `hours` from now, in .ics format.
@@ -280,6 +285,17 @@ struct WidgetGallery: View {
                     ForEach(ItemKind.roleKinds) { k in
                         caseRow("O19 filtered to \(k.rawValue) (small: the filter capsule must fit beside the arrow and ☆)") { OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: everyEntry, familyOverride: $0, filterOverride: .some(k)) }
                     }
+                    let dated = parseOpenings(Data(TestFixtures.openings.first { $0.0.hasPrefix("O22") }!.1.utf8), keyword: nil, now: .now)
+                    caseRow("O22 filtered to Spring weeks (Medium and Large: \"Posted\" and the date on the right of the two Both rows only)") {
+                        OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: OpeningsEntry(date: .now, openings: dated.openings, message: nil),
+                                     familyOverride: $0, filterOverride: .some(.spring))
+                    }
+                    let listWarning = openingsWarning(updated: nil, problem: LoadProblem(text: "Couldn't reach the internships list.", reason: "Couldn't reach the list.",
+                                                                                         savedAt: .now.addingTimeInterval(-3 * 3600)), now: .now)
+                    caseRow("O5 offline (one-line warning above the rows; Small: only how old the list is)") {
+                        OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: OpeningsEntry(date: .now, openings: mixed.openings, message: listWarning?.message, line: listWarning?.line ?? []),
+                                     familyOverride: $0, filterOverride: .some(nil))
+                    }
                     caseRow("O5 Star on (shows only roles starred in the app; else 'No starred roles')") {
                         OpeningsView(interestsOverride: Set(ItemKind.roleKinds), entry: mixedEntry, familyOverride: $0, filterOverride: .some(nil), starredOnlyOverride: true)
                     }
@@ -307,6 +323,11 @@ struct WidgetGallery: View {
                     let tenEntry = DeadlinesEntry(date: .now, events: ten.events, message: nil)
                     caseRow("M3 page 2") { DeadlinesView(entry: tenEntry, familyOverride: $0, pageOverride: 1) }
                     caseRow("M3 last page (▼ must be dimmed)") { DeadlinesView(entry: tenEntry, familyOverride: $0, pageOverride: 999) }
+                    let moodleWarning = calendarWarning([LoadProblem(text: "Couldn't reach Moodle.", reason: "Couldn't reach it.", source: "Moodle",
+                                                                     savedAt: .now.addingTimeInterval(-3 * 3600))], unreadable: 0)
+                    caseRow("M3 offline (one-line warning above the rows; Small: only Moodle and how old it is)") {
+                        DeadlinesView(entry: DeadlinesEntry(date: .now, events: ten.events, message: moodleWarning?.message, line: moodleWarning?.line ?? []), familyOverride: $0)
+                    }
                     let all = parseDeadlines(Data(TestFixtures.moodle[3].1.utf8), deadlinesOnly: false, now: .now)
                     caseRow("M4 with Deadlines only OFF (lecture shows)") {
                         DeadlinesView(entry: DeadlinesEntry(date: .now, events: all.events, message: nil), familyOverride: $0)
